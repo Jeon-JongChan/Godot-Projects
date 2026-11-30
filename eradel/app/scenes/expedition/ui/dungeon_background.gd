@@ -1,29 +1,48 @@
 class_name DungeonCombatBackgroundCanvas
 extends Control
-## 고화질 던전 전투 배경 텍스처 및 실시간 횃불 파티클 애니메이션을 렌더링하는 전용 캔버스 클래스
+## 고화질 던전 전투 배경 텍스처 및 실시간 횃불 파티클 애니메이션(24 FPS 스로틀링)을 렌더링하는 전용 캔버스 클래스
+const REDRAW_INTERVAL: float = 1.0 / 24.0
+const BG_NORMAL_PATH := "res://assets/sprites/textures/dungeon_combat_bg.png"
+const BG_BEASTMEN_BOSS_PATH := "res://assets/sprites/textures/dungeon_combat_bg_beastmen_boss.png"
+
 var anim_time: float = 0.0
+var _redraw_accum: float = 0.0
+var _active_bg_tex: Texture2D = null
 static var _bg_tex: Texture2D = null
-static var _torch_tex: Texture2D = null
+static var _boss_bg_tex: Texture2D = null
 
 func _ready() -> void:
 	set_process(true)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	if _bg_tex == null and ResourceLoader.exists("res://assets/sprites/textures/dungeon_combat_bg.png"):
-		_bg_tex = load("res://assets/sprites/textures/dungeon_combat_bg.png")
-	if _torch_tex == null and ResourceLoader.exists("res://assets/sprites/vfx/torch/fire/torch/torch.png"):
-		_torch_tex = load("res://assets/sprites/vfx/torch/fire/torch/torch.png")
+	if _bg_tex == null and ResourceLoader.exists(BG_NORMAL_PATH):
+		_bg_tex = load(BG_NORMAL_PATH)
+	if _boss_bg_tex == null and ResourceLoader.exists(BG_BEASTMEN_BOSS_PATH):
+		_boss_bg_tex = load(BG_BEASTMEN_BOSS_PATH)
+	_active_bg_tex = _bg_tex
+
+
+## 일반 회랑 / 수인 보스전(3회랑)에 맞춰 전투 배경 텍스처를 전환한다.
+func set_boss_background(is_beastmen_boss: bool) -> void:
+	if _boss_bg_tex == null and ResourceLoader.exists(BG_BEASTMEN_BOSS_PATH):
+		_boss_bg_tex = load(BG_BEASTMEN_BOSS_PATH)
+	_active_bg_tex = _boss_bg_tex if (is_beastmen_boss and _boss_bg_tex != null) else _bg_tex
+	queue_redraw()
 
 func _process(delta: float) -> void:
 	anim_time += delta
-	queue_redraw()
+	_redraw_accum += delta
+	if _redraw_accum >= REDRAW_INTERVAL:
+		_redraw_accum -= REDRAW_INTERVAL
+		queue_redraw()
 
 func _draw() -> void:
 	var w := size.x
 	var h := size.y
 
-	# 1. 고화질 던전 전투 배경 텍스처 렌더링 (960x540)
-	if _bg_tex != null:
-		draw_texture_rect(_bg_tex, Rect2(0, 0, w, h), false)
+	# 1. 고화질 던전 전투 배경 텍스처 렌더링 (일반 회랑 / 수인 보스전 자동 전환)
+	var bg_to_draw: Texture2D = _active_bg_tex if _active_bg_tex != null else _bg_tex
+	if bg_to_draw != null:
+		draw_texture_rect(bg_to_draw, Rect2(0, 0, w, h), false)
 	else:
 		draw_rect(Rect2(0, 0, w, h), Color("0a0910"))
 

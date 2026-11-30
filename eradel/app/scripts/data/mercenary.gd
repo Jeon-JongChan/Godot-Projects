@@ -154,6 +154,11 @@ func get_crit() -> float:
 	return base
 
 
+## 무기 강화를 반영한 용병의 기준 공격력(ATK)을 반환합니다 (파티 전투력 요약 표시용).
+func get_atk() -> int:
+	return maxi(1, attack + (weapon_level - 1) * 2)
+
+
 ## 다키스트 던전 6대 전투 능력치: 최소 피해량(DMG Min)을 계산합니다.
 func get_dmg_min() -> int:
 	return maxi(1, attack - 2 + (weapon_level - 1) * 2)

@@ -19,6 +19,8 @@ const MAX_SCROLL_X: float = WORLD_WIDTH - VIEWPORT_WIDTH # 1220.0
 ## [유한 상태 기계] 영지 월드 카메라 및 모달 뷰 상태
 enum ViewState { BROWSING, ZOOMING_IN, MODAL_OPEN, ZOOMING_OUT }
 
+static var _soul_sfx_cache: Dictionary = {}
+
 # ── 카메라 및 스크롤 상태 ──
 var _target_scroll_x: float = 220.0
 var _current_scroll_x: float = 220.0
@@ -110,7 +112,9 @@ func _setup_view_fsm() -> void:
 
 ## [업데이트 메서드] 단일 중앙 게임 루프에서 지형·건물·내부 쇼케이스·말풍선·카메라를 일괄 갱신한다.
 func _process(delta: float) -> void:
-	village.tick(delta)
+	# 대형 모달이 열려 배경 월드가 가려진 동안에는 불필요한 마을 배경 틱/재드로우를 건너뛴다.
+	if not _view_fsm.is_in(ViewState.MODAL_OPEN):
+		village.tick(delta)
 	if is_instance_valid(_active_interior_canvas):
 		_active_interior_canvas.update_tick(delta)
 	if is_instance_valid(_active_blacksmith_canvas) and _active_blacksmith_canvas.has_method("update_tick"):
@@ -252,8 +256,14 @@ func _update_scroll_position() -> void:
 ## 대형 팝업 닫기 및 마을 카메라 부드러운 줌아웃 복귀 ([유한 상태 기계])
 func _zoom_out_and_return() -> void:
 	if _active_modal != null:
-		_active_modal.queue_free()
+		var closing_modal := _active_modal
 		_active_modal = null
+		if DisplayServer.get_name() == "headless":
+			closing_modal.queue_free()
+		else:
+			var ftw := create_tween()
+			ftw.tween_property(closing_modal, "modulate:a", 0.0, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			ftw.tween_callback(closing_modal.queue_free)
 	_active_interior_canvas = null
 	_interior_canvas = null
 	_active_blacksmith_canvas = null
@@ -282,8 +292,12 @@ func _build_hud() -> void:
 	btn_left.custom_minimum_size = Vector2(38, 68)
 	btn_left.position = Vector2(10, (VIEWPORT_HEIGHT - 68) * 0.5)
 	btn_left.focus_mode = FOCUS_NONE
+	btn_left.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn_left.add_theme_font_size_override("font_size", 24)
 	btn_left.add_theme_stylebox_override("normal", UiKit.style(Color(0.06, 0.05, 0.04, 0.78), UiKit.BORDER2, 8))
+	btn_left.add_theme_stylebox_override("hover", UiKit.style(Color(0.14, 0.11, 0.08, 0.92), UiKit.GOLD, 8))
+	btn_left.add_theme_stylebox_override("pressed", UiKit.style(Color(0.04, 0.03, 0.02, 0.95), UiKit.GOLD2, 8))
+	UiKit._attach_button_juice(btn_left)
 	btn_left.pressed.connect(func():
 		_target_scroll_x = clampf(_target_scroll_x - 520.0, 0.0, MAX_SCROLL_X)
 	)
@@ -294,8 +308,12 @@ func _build_hud() -> void:
 	btn_right.custom_minimum_size = Vector2(38, 68)
 	btn_right.position = Vector2(VIEWPORT_WIDTH - 48, (VIEWPORT_HEIGHT - 68) * 0.5)
 	btn_right.focus_mode = FOCUS_NONE
+	btn_right.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn_right.add_theme_font_size_override("font_size", 24)
 	btn_right.add_theme_stylebox_override("normal", UiKit.style(Color(0.06, 0.05, 0.04, 0.78), UiKit.BORDER2, 8))
+	btn_right.add_theme_stylebox_override("hover", UiKit.style(Color(0.14, 0.11, 0.08, 0.92), UiKit.GOLD, 8))
+	btn_right.add_theme_stylebox_override("pressed", UiKit.style(Color(0.04, 0.03, 0.02, 0.95), UiKit.GOLD2, 8))
+	UiKit._attach_button_juice(btn_right)
 	btn_right.pressed.connect(func():
 		_target_scroll_x = clampf(_target_scroll_x + 520.0, 0.0, MAX_SCROLL_X)
 	)
@@ -331,6 +349,10 @@ func _build_hud() -> void:
 	var embark_hover_sb := embark_sb.duplicate()
 	embark_hover_sb.bg_color = Color("a8272d")
 	btn_embark.add_theme_stylebox_override("hover", embark_hover_sb)
+	var embark_pressed_sb := embark_sb.duplicate()
+	embark_pressed_sb.bg_color = Color("6b151a")
+	btn_embark.add_theme_stylebox_override("pressed", embark_pressed_sb)
+	UiKit._attach_button_juice(btn_embark)
 
 	btn_embark.pressed.connect(func():
 		village.zoom_to(BuildingDb.DEFS[BuildingDb.DEFS.size() - 1])
@@ -604,6 +626,7 @@ func open_confirm_modal(title_text: String, body_text: String, confirm_label: St
 	btn_row.add_child(btn_ok)
 
 	# 오조작 방지를 위해 기본 포커스를 반드시 [취소] 버튼에 고정한다.
+	UiKit.animate_modal_in(card)
 	btn_cancel.grab_focus()
 
 
@@ -693,8 +716,11 @@ func play_soul_feedback(is_exploit: bool) -> void:
 		_sfx_player.play()
 
 
-## 외부 오디오 파일 없이 추모 종소리(Chime) 또는 착취 심장 박동(Heartbeat) WAV 스트림을 프로시저럴 생성한다.
+## 외부 오디오 파일 없이 추모 종소리(Chime) 또는 착취 심장 박동(Heartbeat) WAV 스트림을 프로시저럴 생성·캐시한다.
 static func _generate_procedural_sfx(is_exploit: bool) -> AudioStreamWAV:
+	var key := "exploit" if is_exploit else "memorial"
+	if _soul_sfx_cache.has(key):
+		return _soul_sfx_cache[key]
 	var mix_rate: int = 22050
 	var dur: float = 0.42 if is_exploit else 0.55
 	var sample_count: int = int(float(mix_rate) * dur)
@@ -720,6 +746,7 @@ static func _generate_procedural_sfx(is_exploit: bool) -> AudioStreamWAV:
 	wav.mix_rate = mix_rate
 	wav.stereo = false
 	wav.data = data
+	_soul_sfx_cache[key] = wav
 	return wav
 
 
@@ -750,7 +777,11 @@ func _rebuild_roster_dock() -> void:
 	btn_toggle.text = "▶" if not _roster_dock_expanded else "◀"
 	btn_toggle.custom_minimum_size = Vector2(32, 26)
 	btn_toggle.focus_mode = FOCUS_NONE
+	btn_toggle.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn_toggle.add_theme_stylebox_override("normal", UiKit.style(UiKit.BG3, UiKit.BORDER, 4))
+	btn_toggle.add_theme_stylebox_override("hover", UiKit.style(UiKit.BG2, UiKit.GOLD, 4))
+	btn_toggle.add_theme_stylebox_override("pressed", UiKit.style(UiKit.BG, UiKit.GOLD2, 4))
+	UiKit._attach_button_juice(btn_toggle)
 	btn_toggle.pressed.connect(func():
 		_roster_dock_expanded = not _roster_dock_expanded
 		_rebuild_roster_dock()
@@ -889,4 +920,4 @@ func _on_game_over() -> void:
 		return
 	_game_over_transitioning = true
 	_close_confirm_modal()
-	get_tree().change_scene_to_file.call_deferred(GameState.SCENE_GAMEOVER)
+	UiKit.transition_to_scene(self, GameState.SCENE_GAMEOVER)

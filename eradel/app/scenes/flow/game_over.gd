@@ -108,6 +108,7 @@ func _ready() -> void:
 	curse_box.add_child(cv)
 	cv.add_child(UiKit.title("차기 세대 계승 저주 (%d개)" % (kept_curses.size() + new_curses.size()), 15, UiKit.GOLD2))
 
+	var curse_cards: Array[Control] = []
 	if kept_curses.is_empty() and new_curses.is_empty():
 		var clean_panel := UiKit.panel(Color("121e16"), UiKit.GREEN, 8)
 		clean_panel.add_child(UiKit.label("✨ 계승된 저주 없음 — 전대 영주의 통치가 원혼을 더럽히지 않았습니다.", 13, UiKit.GREEN.lightened(0.2)))
@@ -118,9 +119,13 @@ func _ready() -> void:
 		cv.add_child(cards_h)
 		for cid in kept_curses:
 			var reason := "[전대 잔존 · 조기 몰락]" if bool(summary.get("is_early_fall", false)) else "[전대 잔존 · 점진 정화]"
-			cards_h.add_child(_build_curse_card(str(cid), reason, UiKit.GOLD))
+			var card := _build_curse_card(str(cid), reason, UiKit.GOLD)
+			cards_h.add_child(card)
+			curse_cards.append(card)
 		for cid in new_curses:
-			cards_h.add_child(_build_curse_card(str(cid), "[신규 계승 · 착취 %d스택]" % brand_stacks, UiKit.RED))
+			var card := _build_curse_card(str(cid), "[신규 계승 · 착취 %d스택]" % brand_stacks, UiKit.RED)
+			cards_h.add_child(card)
+			curse_cards.append(card)
 	root_v.add_child(curse_box)
 
 	# 5. 하단 안내 & 액션 버튼 (0.5s 입력 잠금 후 자동 포커스)
@@ -149,9 +154,14 @@ func _ready() -> void:
 	btn_title.focus_mode = Control.FOCUS_ALL
 	btn_title.pressed.connect(func():
 		GameState.consume_succession_summary()
-		get_tree().change_scene_to_file(GameState.SCENE_TITLE)
+		UiKit.transition_to_scene(self, GameState.SCENE_TITLE)
 	)
 	center_title.add_child(btn_title)
+
+	# 결산 섹션 및 저주 카드 순차 등장 연출
+	UiKit.animate_stagger_in([tag, title, sum_lbl, diff_row, curse_box, save_note, btn_box], 0.08, 0.24)
+	if not curse_cards.is_empty():
+		UiKit.animate_stagger_in(curse_cards, 0.12, 0.22)
 
 	# 연타 스킵 방지를 위해 0.5초 후 주 버튼을 활성화하고 포커스를 부여한다.
 	_unlock_primary_button_after_delay()
@@ -185,4 +195,4 @@ func _unlock_primary_button_after_delay() -> void:
 ## [제 N+1대 영지 시작] 클릭 시 결산 요약을 소비·저장하고 영지 씬으로 복귀한다.
 func _on_start_next_generation() -> void:
 	GameState.consume_succession_summary()
-	get_tree().change_scene_to_file(GameState.SCENE_ESTATE)
+	UiKit.transition_to_scene(self, GameState.SCENE_ESTATE)

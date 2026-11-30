@@ -31,17 +31,13 @@ func set_skills_enabled(enabled: bool) -> void:
 func build() -> Control:
 	var p := PanelContainer.new()
 	p.custom_minimum_size = Vector2(740, 234)
-	var p_sb := StyleBoxFlat.new()
-	p_sb.bg_color = Color("12100d")
-	p_sb.border_color = Color("3d3324")
-	p_sb.set_border_width_all(1)
-	p.add_theme_stylebox_override("panel", p_sb)
+	p.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOTHIC, 16, 12, 10))
 
 	var margin := MarginContainer.new()
-	margin.add_theme_constant_override("margin_left", 12)
-	margin.add_theme_constant_override("margin_right", 12)
-	margin.add_theme_constant_override("margin_top", 10)
-	margin.add_theme_constant_override("margin_bottom", 10)
+	margin.add_theme_constant_override("margin_left", 4)
+	margin.add_theme_constant_override("margin_right", 4)
+	margin.add_theme_constant_override("margin_top", 2)
+	margin.add_theme_constant_override("margin_bottom", 2)
 	p.add_child(margin)
 
 	var main_vbox := VBoxContainer.new()
@@ -53,14 +49,10 @@ func build() -> Control:
 	top_row.add_theme_constant_override("separation", 14)
 	main_vbox.add_child(top_row)
 
-	# 1. 영웅 사각 초상화 (어두운 고딕 프레임 + 실제 도트 초상화 텍스처)
+	# 1. 영웅 사각 초상화 (9-Slice 황금 고딕 프레임 + 실제 도트 초상화 텍스처)
 	_hero_portrait_rect = PanelContainer.new()
-	_hero_portrait_rect.custom_minimum_size = Vector2(64, 68)
-	var port_sb := StyleBoxFlat.new()
-	port_sb.bg_color = Color("15120f")
-	port_sb.border_color = UiKit.BORDER2
-	port_sb.set_border_width_all(1)
-	_hero_portrait_rect.add_theme_stylebox_override("panel", port_sb)
+	_hero_portrait_rect.custom_minimum_size = Vector2(68, 72)
+	_hero_portrait_rect.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOLD, 12, 4, 4))
 	top_row.add_child(_hero_portrait_rect)
 
 	var port_tex := TextureRect.new()
@@ -177,19 +169,13 @@ func build() -> Control:
 			btn.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		btn.tooltip_text = def["desc"]
-		btn.add_theme_font_size_override("font_size", 11)
-
-		var btn_sb := StyleBoxFlat.new()
-		btn_sb.bg_color = Color("1a1612")
-		btn_sb.border_color = Color("4c3f30")
-		btn_sb.set_border_width_all(1)
-		btn_sb.set_corner_radius_all(3)
-		btn.add_theme_stylebox_override("normal", btn_sb)
-
-		var hover_sb := btn_sb.duplicate()
-		hover_sb.bg_color = Color("28211a")
-		hover_sb.border_color = UiKit.GOLD
-		btn.add_theme_stylebox_override("hover", hover_sb)
+		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_color_override("font_color", UiKit.TEXT)
+		btn.add_theme_color_override("font_hover_color", UiKit.WHITE)
+		btn.add_theme_stylebox_override("normal", UiKit.style_texture(UiKit.UI_BTN_NORMAL, 12, 8, 6))
+		btn.add_theme_stylebox_override("hover", UiKit.style_texture(UiKit.UI_BTN_HOVER, 12, 8, 6, Color.WHITE.lerp(def["color"], 0.25)))
+		btn.add_theme_stylebox_override("pressed", UiKit.style_texture(UiKit.UI_BTN_PRESSED, 12, 8, 6))
+		btn.add_theme_stylebox_override("disabled", UiKit.style_texture(UiKit.UI_BTN_NORMAL, 12, 8, 6, Color(0.5, 0.5, 0.5, 0.8)))
 
 		btn.pressed.connect(def["fn"])
 		skills_box.add_child(btn)

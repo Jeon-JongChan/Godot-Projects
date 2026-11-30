@@ -50,6 +50,6 @@ func populate(vbox: VBoxContainer) -> void:
 	btn_prep.custom_minimum_size = Vector2(0, 48)
 	btn_prep.focus_mode = Control.FOCUS_ALL
 	btn_prep.pressed.connect(func():
-		estate.get_tree().change_scene_to_file(GameState.SCENE_PREP)
+		UiKit.transition_to_scene(estate, GameState.SCENE_PREP)
 	)
 	iv.add_child(btn_prep)

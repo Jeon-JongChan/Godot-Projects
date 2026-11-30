@@ -25,6 +25,10 @@ signal clicked(unit: BattleUnit)
 var is_ally: bool = true
 var merc_data: Mercenary = null
 var monster_data: Dictionary = {}
+var monster_id: String = ""
+var grid_cell: Vector2i = Vector2i.ZERO
+var visual_scale: float = 1.0
+var can_attack: bool = true
 var unit_name: String = ""
 var max_hp: int = 100
 var current_hp: int = 100
@@ -32,6 +36,13 @@ var current_stress: int = 0
 var max_stress: int = 100
 var attack_power: int = 10
 var category_job: String = ""
+
+# ── 전투 상태이상 / 보스 패턴 상태 ──
+var bleed_turns: int = 0
+var bleed_damage: int = 0
+var atk_buff_ratio: float = 0.0
+var is_enraged: bool = false
+var boss_phase: int = 1
 
 # ── 전투 및 턴 상태 변수 ──
 var is_dead: bool = false
@@ -93,13 +104,58 @@ func setup_as_mercenary(m: Mercenary) -> void:
 func setup_as_monster(mon: Dictionary) -> void:
 	is_ally = false
 	monster_data = mon
+	monster_id = str(mon.get("id", ""))
+	grid_cell = mon.get("grid_cell", Vector2i.ZERO)
+	visual_scale = float(mon.get("visual_scale", 1.0))
+	can_attack = bool(mon.get("can_attack", true))
+	is_enraged = bool(mon.get("enraged", false))
+	boss_phase = int(mon.get("phase", 1))
+	atk_buff_ratio = 0.0
 	unit_name = mon.get("name", "몬스터")
 	max_hp = mon.get("max_hp", 50)
 	current_hp = mon.get("hp", 50)
 	current_stress = 0
 	attack_power = mon.get("attack", 10)
-	category_job = "어둠의 권속"
+	category_job = str(mon.get("role", "어둠의 권속"))
+	if _shadow != null and visual_scale > 1.1:
+		_shadow.scale = Vector2(minf(1.85, visual_scale * 0.95), minf(1.4, visual_scale * 0.8))
+		_shadow.position = Vector2(55.0 * (1.0 - _shadow.scale.x), 158.0 * (1.0 - _shadow.scale.y))
 	_update_view()
+
+
+## 유닛 머리 위에 상태 변화(광폭화, 포효, 출혈, 토템 보호 등) 플로팅 텍스트를 띄웁니다.
+func show_status_popup(text: String, color: Color) -> void:
+	if not is_inside_tree():
+		return
+	var ft: FloatingText = null
+	if floating_text_pool != null:
+		ft = floating_text_pool.acquire() as FloatingText
+		ft.on_finished = func(n: Node): floating_text_pool.release(n)
+	else:
+		ft = FloatingTextScene.new()
+		get_parent().add_child(ft)
+	ft.popup(text, color, global_position + Vector2(size.x * 0.5, 8.0), false)
+
+
+## 대상 유닛에 출혈(DoT) 상태를 부여하거나 남은 턴·피해량을 갱신합니다.
+func apply_bleed(turns: int, dmg: int) -> void:
+	if is_dead or turns <= 0 or dmg <= 0:
+		return
+	bleed_turns = maxi(bleed_turns, turns)
+	bleed_damage = maxi(bleed_damage, dmg)
+	show_status_popup("🩸 출혈 (%d턴)" % bleed_turns, Color("d93838"))
+
+
+## 라운드 시작 시 출혈 지속 피해를 1회 정산하고 실제 입힌 피해량을 반환합니다.
+func tick_bleed() -> int:
+	if is_dead or bleed_turns <= 0 or bleed_damage <= 0:
+		return 0
+	bleed_turns -= 1
+	var dmg: int = bleed_damage
+	play_take_damage(dmg, false, "bleed")
+	if is_ally and merc_data != null:
+		merc_data.hp = current_hp
+	return dmg
 
 
 ## 외부에서 전달받은 커스텀 텍스처(스프라이트)를 적용합니다.
@@ -310,11 +366,13 @@ func _build_status_panel() -> void:
 	_status_box.mouse_filter = MOUSE_FILTER_IGNORE
 	_visual_root.add_child(_status_box)
 
-	# 1. 캐릭터 이름 라벨
+	# 1. 캐릭터 이름 라벨 (아트 바이블 UX 가독성 기준: 11px + 2px 먹선 외곽선)
 	_name_label = Label.new()
 	_name_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_name_label.add_theme_font_size_override("font_size", 10)
-	_name_label.add_theme_color_override("font_color", UiKit.TEXT)
+	_name_label.add_theme_font_size_override("font_size", 11)
+	_name_label.add_theme_color_override("font_color", UiKit.WHITE)
+	_name_label.add_theme_color_override("font_outline_color", Color("0c0a09"))
+	_name_label.add_theme_constant_override("outline_size", 2)
 	_status_box.add_child(_name_label)
 
 	# 2. 다키스트 던전 스타일 체력바 (다크 철제 외곽 프레임 + 핏빛 그라데이션)
@@ -343,11 +401,13 @@ func _build_status_panel() -> void:
 	_hp_bar.add_theme_stylebox_override("background", hp_bg)
 	_hp_frame.add_child(_hp_bar)
 
-	# 체력바 위/아래 HP 수치 라벨
+	# 체력바 위/아래 HP 수치 라벨 (아트 바이블 UX 가독성 기준: 10px + 2px 먹선 외곽선)
 	_hp_label = Label.new()
 	_hp_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_hp_label.add_theme_font_size_override("font_size", 8)
-	_hp_label.add_theme_color_override("font_color", Color("cccccc"))
+	_hp_label.add_theme_font_size_override("font_size", 10)
+	_hp_label.add_theme_color_override("font_color", UiKit.TEXT)
+	_hp_label.add_theme_color_override("font_outline_color", Color("0c0a09"))
+	_hp_label.add_theme_constant_override("outline_size", 2)
 	_status_box.add_child(_hp_label)
 
 	# 3. 10칸 분할 스트레스 핍 (Stress Pips 게이지: 아군 전용)
@@ -368,73 +428,64 @@ func _build_status_panel() -> void:
 		_stress_pips.append(pip)
 
 
-## 10칸 분할 스트레스 핍의 시각 상태를 갱신합니다. (10스트레스 당 1칸)
+## 10칸 분할 스트레스 핍의 시각 상태를 갱신합니다. (UiKit.style 캐시 재사용으로 StyleBoxFlat 할당 방지)
 func _update_stress_pips() -> void:
 	if not is_ally:
 		_stress_box.visible = false
 		return
 
 	_stress_box.visible = true
-	var filled_pips := int(clamp(current_stress / 10, 0, 10))
+	var filled_pips := clampi(int(current_stress / 10), 0, 10)
+	var fill_sb: StyleBoxFlat
+	if current_stress >= 100:
+		fill_sb = UiKit.style(Color("ff2b2b"), Color("ffffff"), 1, 1, 0, 0)
+	elif current_stress >= 70:
+		fill_sb = UiKit.style(Color("f5a623"), Color("ffd280"), 1, 1, 0, 0)
+	else:
+		fill_sb = UiKit.style(Color("ede8d8"), Color("ffffff"), 1, 1, 0, 0)
+	var empty_sb := UiKit.style(Color("141210"), Color("2c2620"), 1, 1, 0, 0)
 
 	for i in 10:
 		var pip: Panel = _stress_pips[i]
-		var sb := StyleBoxFlat.new()
-		sb.set_border_width_all(1)
-		sb.set_corner_radius_all(1)
-
-		if i < filled_pips:
-			# 채워진 핍: 백색/크림 골드 (스트레스 수치에 따라 80이상 경고 주황, 100 붉은색)
-			if current_stress >= 100:
-				sb.bg_color = Color("ff2b2b") # 붕괴/고통 적색광
-				sb.border_color = Color("ffffff")
-			elif current_stress >= 70:
-				sb.bg_color = Color("f5a623") # 경고 주황빛
-				sb.border_color = Color("ffd280")
-			else:
-				sb.bg_color = Color("ede8d8") # 정통 다키스트 던전 백색/크림 핍
-				sb.border_color = Color("ffffff")
-		else:
-			# 빈 핍: 어두운 고딕 프레임
-			sb.bg_color = Color("141210")
-			sb.border_color = Color("2c2620")
-
-		pip.add_theme_stylebox_override("panel", sb)
+		pip.add_theme_stylebox_override("panel", fill_sb if i < filled_pips else empty_sb)
 
 
-## 현재 체력, 스트레스, 상태에 맞춰 UI를 갱신합니다.
+## 현재 체력, 스트레스, 상태에 맞춰 UI를 갱신합니다 (외형은 최초 1회만 구축해 피격 시 노드 재생성 폭풍 차단).
 func _update_view() -> void:
+	var badge := ""
+	if bleed_turns > 0:
+		badge += " 🩸%d" % bleed_turns
+	if is_enraged:
+		badge += " 💢"
 	_name_label.text = unit_name
-	_hp_label.text = "%d / %d" % [current_hp, max_hp]
-	_hp_bar.max_value = max(max_hp, 1)
-	_hp_bar.value = clamp(current_hp, 0, max_hp)
+	_hp_label.text = "%d / %d%s" % [current_hp, max_hp, badge]
+	_hp_bar.max_value = maxi(max_hp, 1)
+	_hp_bar.value = clampi(current_hp, 0, max_hp)
 
-	# 다키스트 던전 스타일 체력바 그라데이션 채움 스타일 적용
-	var hp_ratio := float(current_hp) / float(max(max_hp, 1))
-	var fill_sb := StyleBoxFlat.new()
-	fill_sb.set_corner_radius_all(1)
-
+	var hp_ratio := float(current_hp) / float(maxi(max_hp, 1))
 	if is_ally:
-		# 아군: 핏빛 레드 ~ 에메랄드/골드
+		var fill_col: Color
 		if hp_ratio > 0.6:
-			fill_sb.bg_color = Color("2e914d") # 안정적 녹색
-		elif hp_ratio > 0.25:
-			fill_sb.bg_color = Color("c78b24") # 주의 황금색
+			fill_col = UiKit.GREEN
+		elif hp_ratio > 0.3:
+			fill_col = UiKit.GOLD
 		else:
-			fill_sb.bg_color = Color("b81414") # 빈사/죽음의 문턱 적색
+			fill_col = UiKit.RED
+		_hp_bar.add_theme_stylebox_override("fill", UiKit.style(fill_col, Color.TRANSPARENT, 1, 0, 0, 0))
 	else:
-		# 적군: 짙은 크림슨 레드
-		fill_sb.bg_color = Color("a81818")
+		# 적 체력바는 사선 해칭 텍스처로 아군 실선 바와 이중 부호화(색맹 안전성)
+		if ResourceLoader.exists(UiKit.UI_HP_HATCH):
+			_hp_bar.add_theme_stylebox_override("fill", UiKit.style_texture(UiKit.UI_HP_HATCH, 0, 0, 0))
+		else:
+			_hp_bar.add_theme_stylebox_override("fill", UiKit.style(UiKit.RED, Color.TRANSPARENT, 1, 0, 0, 0))
 
-	_hp_bar.add_theme_stylebox_override("fill", fill_sb)
-
-	# 스트레스 핍 갱신 (아군 전용)
 	_update_stress_pips()
 
 	if current_hp <= 0 and not is_dead:
 		_on_death()
 
-	_draw_placeholder()
+	if _unit_shape.get_child_count() == 0:
+		_draw_placeholder()
 
 
 ## 아군 유닛의 스트레스를 증가시키고 시각 효과를 연출합니다.
@@ -524,15 +575,23 @@ func set_active_turn(active: bool) -> void:
 		position.x = final_x
 
 
-## 유닛의 대기 호흡 모션 (상하 펄스)을 시작합니다.
+## 유닛의 대기 호흡 모션 (유닛별 랜덤 위상 및 주기 편차로 자연스러운 호흡 연출)을 시작합니다.
 func _start_idle_motion() -> void:
 	if not is_inside_tree() or is_dead:
 		return
 	if _idle_tween and _idle_tween.is_valid():
 		_idle_tween.kill()
-	_idle_tween = create_tween().set_loops()
-	_idle_tween.tween_property(_visual_root, "scale", Vector2(1.0, 0.97), 1.2).set_trans(Tween.TRANS_SINE)
-	_idle_tween.tween_property(_visual_root, "scale", Vector2(1.0, 1.0), 1.2).set_trans(Tween.TRANS_SINE)
+	var dur: float = randf_range(1.10, 1.38)
+	var phase_delay: float = randf_range(0.0, 0.85)
+	_idle_tween = create_tween()
+	_idle_tween.tween_interval(phase_delay)
+	_idle_tween.tween_callback(func():
+		if not is_instance_valid(self) or not is_inside_tree() or is_dead:
+			return
+		_idle_tween = create_tween().set_loops()
+		_idle_tween.tween_property(_visual_root, "scale", Vector2(1.01, 0.965), dur).set_trans(Tween.TRANS_SINE)
+		_idle_tween.tween_property(_visual_root, "scale", Vector2(1.0, 1.0), dur).set_trans(Tween.TRANS_SINE)
+	)
 
 
 ## 아군/적군 도트 스프라이트(TextureRect/Sprite2D)를 우선 적용하고, 없을 경우 고딕 실루엣으로 폴백한다.
@@ -564,18 +623,35 @@ func _draw_placeholder() -> void:
 			return
 		_draw_ally_silhouette(base_color)
 	else:
-		# 고해상도 다키스트 던전 풍 4종 몬스터 정적 도트 스프라이트 배분
-		var m_tex := _get_cached_tex(mob_sprite_path(unit_name))
+		# 수인 전용 스프라이트 우선 적용, 미등록 몬스터는 기존 4종으로 폴백
+		var sprite_override := str(monster_data.get("sprite", ""))
+		var key := monster_id if not monster_id.is_empty() else unit_name
+		var m_tex := _get_cached_tex(mob_sprite_path(key, sprite_override))
 		if m_tex != null:
-			_attach_crisp_sprite(m_tex, false)
+			_attach_crisp_sprite(m_tex, false, visual_scale)
 			return
 		_draw_monster_silhouette(base_color)
 
 
-## 몬스터 이름으로 4종 몬스터 스프라이트 경로를 고른다(전투 유닛과 갈림길 실루엣이 같은 그림을 쓰도록 공유).
-static func mob_sprite_path(mob_name: String) -> String:
+## 몬스터 ID·이름·명시 경로를 기준으로 전용 스프라이트 경로를 반환한다.
+static func mob_sprite_path(mob_name_or_id: String, sprite_override: String = "") -> String:
+	if not sprite_override.is_empty() and ResourceLoader.exists(sprite_override):
+		return sprite_override
+	var db_path := MonsterDb.sprite_path_for(mob_name_or_id)
+	if not db_path.is_empty() and ResourceLoader.exists(db_path):
+		return db_path
+	if mob_name_or_id.contains("섀도우 하운드"):
+		return MonsterDb.sprite_path_for(MonsterDb.ID_SHADOW_HOUND)
+	if mob_name_or_id.contains("아이언클로 버서커"):
+		return MonsterDb.sprite_path_for(MonsterDb.ID_IRONCLAW_BERSERKER)
+	if mob_name_or_id.contains("펜리르 워치프"):
+		return MonsterDb.sprite_path_for(MonsterDb.ID_FENRIR_WARCHIEF)
+	if mob_name_or_id.contains("베오울프 골드팽"):
+		return MonsterDb.sprite_path_for(MonsterDb.ID_GOLDFANG_WOLF_LORD)
+	if mob_name_or_id.contains("고대 늑대 토템"):
+		return MonsterDb.sprite_path_for(MonsterDb.ID_ANCIENT_WOLF_TOTEM)
 	var mob_keys := ["mob_skeleton", "mob_cultist", "mob_eldritch", "mob_wraith"]
-	return "res://assets/sprites/characters/%s.png" % mob_keys[absi(mob_name.hash()) % mob_keys.size()]
+	return "res://assets/sprites/characters/%s.png" % mob_keys[absi(mob_name_or_id.hash()) % mob_keys.size()]
 
 
 func _get_cached_tex(path: String) -> Texture2D:
@@ -586,13 +662,13 @@ func _get_cached_tex(path: String) -> Texture2D:
 	return tex
 
 
-func _attach_crisp_sprite(tex: Texture2D, flip_h: bool = false) -> void:
+func _attach_crisp_sprite(tex: Texture2D, flip_h: bool = false, size_scale: float = 1.0) -> void:
 	var sp := Sprite2D.new()
 	sp.texture = tex
 	sp.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	sp.flip_h = flip_h
-	# 유닛 표준 발 위치 (55, 146) 정렬 및 적정 높이(128px) 스케일
-	var target_h := 130.0
+	# 유닛 표준 발 위치 (55, 146) 정렬 및 크기 배율(1.0x / 1.3x / 1.8x) 반영
+	var target_h := 130.0 * maxf(0.5, size_scale)
 	var sc := target_h / maxf(1.0, float(tex.get_height()))
 	sp.scale = Vector2(sc, sc)
 	sp.position = Vector2(55.0, 146.0 - float(tex.get_height()) * sc * 0.5)
@@ -924,13 +1000,16 @@ func _spawn_flying_arrow(target_unit: BattleUnit, on_impact: Callable) -> void:
 		sp.global_position = p_start
 		sp.flip_h = not is_ally
 		sp.scale = Vector2(1.2, 1.2)
-		get_tree().root.add_child(sp)
+		var host_parent: Node = get_parent() if get_parent() != null else get_tree().root
+		host_parent.add_child(sp)
 		var tw := sp.create_tween()
 		tw.tween_property(sp, "global_position", p_end, 0.16).set_trans(Tween.TRANS_LINEAR)
 		tw.parallel().tween_property(sp, "frame", 17, 0.16)
 		tw.tween_callback(func():
-			sp.queue_free()
-			if on_impact.is_valid(): on_impact.call()
+			if is_instance_valid(sp):
+				sp.queue_free()
+			if is_instance_valid(self) and on_impact.is_valid():
+				on_impact.call()
 		)
 	else:
 		if on_impact.is_valid(): on_impact.call()
@@ -988,16 +1067,26 @@ func play_take_damage(dmg: int, is_crit: bool = false, atk_type: String = "slash
 	var knockback_dist: float = (38.0 if is_crit else 18.0) * dir
 	var hit_tween := create_tween()
 
-	modulate = Color("ff2222") if is_crit else Color("ff7777")
-	hit_tween.tween_property(self, "position:x", original_x + knockback_dist, 0.06)
+	# 순간 백색 히트 섬광(0.05s) + 크리티컬 짧은 정지감(hit-stop) → 크림슨 넉백 복귀
+	modulate = Color(2.2, 2.0, 2.0, 1.0)
+	hit_tween.tween_interval(0.05 if is_crit else 0.03)
+	hit_tween.tween_property(self, "modulate", Color("ff2222") if is_crit else Color("ff7777"), 0.03)
+	hit_tween.parallel().tween_property(self, "position:x", original_x + knockback_dist, 0.06)
 	hit_tween.tween_property(self, "position:x", original_x - knockback_dist * 0.5, 0.06)
 	if is_crit:
 		hit_tween.tween_property(self, "position:x", original_x + knockback_dist * 0.25, 0.05)
 	hit_tween.tween_property(self, "position:x", original_x, 0.09)
-	hit_tween.tween_property(self, "modulate", Color.WHITE if not is_dead else Color(0.3, 0.3, 0.3, 0.45), 0.15)
+	hit_tween.tween_property(self, "modulate", Color.WHITE if not is_dead else Color(0.28, 0.26, 0.26, 0.35), 0.15)
 
 
-## 다키스트 던전 시그니처: 공격 타입(베기/번개/총/화살/강타/신성)에 맞는 pixelfx 도트 애니메이션 시트를 재생합니다.
+## 유닛 중앙에 1회성 pixelfx 도트 이펙트 시트를 재생합니다 (포효, 광폭화, 토템 소환 등).
+func play_vfx_oneshot(sheet_path: String, tint: Color = Color.WHITE, sc: Vector2 = Vector2(1.15, 1.15)) -> void:
+	if not is_inside_tree() or sheet_path.is_empty():
+		return
+	UiKit.spawn_pixelfx_oneshot(self, sheet_path, Vector2(size.x * 0.5, size.y * 0.48), sc, tint)
+
+
+## 다키스트 던전 시그니처: 공격 타입(베기/번개/총/화살/발톱/출혈/강타)에 맞는 pixelfx 도트 애니메이션 시트를 재생합니다.
 func _spawn_hit_effect(is_crit: bool, atk_type: String = "slash") -> void:
 	var effect_holder := Node2D.new()
 	effect_holder.position = Vector2(size.x * 0.5, size.y * 0.45)
@@ -1009,6 +1098,21 @@ func _spawn_hit_effect(is_crit: bool, atk_type: String = "slash") -> void:
 	var sp_mod := Color.WHITE
 
 	match atk_type:
+		"bleed":
+			sheet_path = "res://assets/sprites/vfx/bleeding/status/bleeding/bleeding.png"
+			anim_dur = 0.45
+			sp_scale = Vector2(1.35, 1.35)
+			sp_mod = UiKit.RED.lightened(0.15)
+		"claw":
+			sheet_path = "res://assets/sprites/vfx/claw_swipe/melee/claw-swipe/claw-swipe.png"
+			anim_dur = 0.38
+			sp_scale = Vector2(1.25, 1.25)
+			sp_mod = Color("e2c06d") if is_crit else Color("d95b4e")
+		"slam":
+			sheet_path = "res://assets/sprites/vfx/ground_slam/impacts/ground-slam/ground-slam.png"
+			anim_dur = 0.52
+			sp_scale = Vector2(1.0, 1.0)
+			sp_mod = Color("e2c06d")
 		"lightning", "magic", "holy":
 			# 마법사/성직자 시전 타격: lightning-strike 또는 zap-hit
 			sheet_path = "res://assets/sprites/vfx/lightning_strike/lightning/lightning-strike/lightning-strike.png" if is_crit else "res://assets/sprites/vfx/lightning_zap/lightning/zap-hit/zap-hit.png"
@@ -1027,6 +1131,24 @@ func _spawn_hit_effect(is_crit: bool, atk_type: String = "slash") -> void:
 			sheet_path = "res://assets/sprites/vfx/sword_slash/melee/sword-slash/sword-slash.png"
 			anim_dur = 0.25
 			sp_mod = Color("70e8a0")
+		"claw":
+			# 수인 발톱/물기 타격: claw-swipe
+			sheet_path = "res://assets/sprites/vfx/claw_swipe/melee/claw-swipe/claw-swipe.png"
+			anim_dur = 0.40
+			sp_scale = Vector2(1.15, 1.15)
+			sp_mod = Color("e85848")
+		"bleed":
+			# 출혈 지속 피해 틱: bleeding
+			sheet_path = "res://assets/sprites/vfx/bleeding/status/bleeding/bleeding.png"
+			anim_dur = 0.45
+			sp_scale = Vector2(1.4, 1.4)
+			sp_mod = Color("d93838")
+		"slam":
+			# 베오울프 골드팽 2P 전열 전체 쓸기: ground-slam
+			sheet_path = "res://assets/sprites/vfx/ground_slam/impacts/ground-slam/ground-slam.png"
+			anim_dur = 0.55
+			sp_scale = Vector2(0.85, 0.85)
+			sp_mod = Color("f0b848")
 		_:
 			# 전사 베기/강타: double-slash / sword-slash
 			var heavy := is_crit or atk_type == "crush"
@@ -1049,7 +1171,8 @@ func _spawn_hit_effect(is_crit: bool, atk_type: String = "slash") -> void:
 		cross_line.points = PackedVector2Array([Vector2(30, -36), Vector2(-30, 36)])
 		effect_holder.add_child(cross_line)
 
-	# 혈흔 파편
+	# 혈흔 파편 (단일 병렬 Tween으로 통합)
+	var blood_tw: Tween = create_tween().set_parallel(true) if is_inside_tree() else null
 	for i in range(12 if is_crit else 6):
 		var drop := Polygon2D.new()
 		drop.color = Color("ff1122") if (i % 2 == 0) else Color("b80818")
@@ -1058,16 +1181,34 @@ func _spawn_hit_effect(is_crit: bool, atk_type: String = "slash") -> void:
 		var target_offset := Vector2(cos(ang), sin(ang)) * spd
 		drop.polygon = PackedVector2Array([Vector2(-2, -2), Vector2(2, -2), Vector2(2, 2), Vector2(-2, 2)])
 		effect_holder.add_child(drop)
-		if is_inside_tree():
-			var tw := create_tween()
-			tw.tween_property(drop, "position", target_offset, 0.22).set_trans(Tween.TRANS_QUAD)
-			tw.parallel().tween_property(drop, "modulate:a", 0.0, 0.22)
+		if blood_tw != null:
+			blood_tw.tween_property(drop, "position", target_offset, 0.22).set_trans(Tween.TRANS_QUAD)
+			blood_tw.tween_property(drop, "modulate:a", 0.0, 0.22)
 
 	if is_inside_tree():
 		var cleanup_tw := create_tween()
 		cleanup_tw.tween_interval(anim_dur)
 		cleanup_tw.tween_property(effect_holder, "modulate:a", 0.0, 0.10)
 		cleanup_tw.tween_callback(effect_holder.queue_free)
+
+
+## 수인 고유 상태(광폭화·전쟁 포효·토템 소환) 전용 pixelfx 원샷 이펙트를 유닛 위치에 재생한다.
+func play_status_vfx(vfx_kind: String) -> void:
+	if not is_inside_tree():
+		return
+	var path := ""
+	var sc := Vector2(1.25, 1.25)
+	var mod := Color.WHITE
+	match vfx_kind:
+		"rage":
+			path = "res://assets/sprites/vfx/rage/status/rage/rage.png"
+			mod = Color("ff7840")
+		"summon":
+			path = "res://assets/sprites/vfx/summon_rise/spawn/summon-rise/summon-rise.png"
+			sc = Vector2(0.85, 0.85)
+			mod = Color("e2c06d")
+	if not path.is_empty():
+		UiKit.spawn_pixelfx_oneshot(self, path, Vector2(size.x * 0.5, size.y * 0.62), sc, mod)
 
 
 ## 하위 호환
@@ -1116,14 +1257,19 @@ func _on_death() -> void:
 		_ground_target_bracket.visible = false
 	if _idle_tween and _idle_tween.is_valid():
 		_idle_tween.kill()
+	if _turn_halo_tween and _turn_halo_tween.is_valid():
+		_turn_halo_tween.kill()
+	if _target_halo_tween and _target_halo_tween.is_valid():
+		_target_halo_tween.kill()
 
 	if is_inside_tree():
 		var death_tween := create_tween().set_parallel(true)
-		death_tween.tween_property(self, "rotation_degrees", -25.0 if is_ally else 25.0, 0.35)
-		death_tween.tween_property(self, "modulate", Color(0.3, 0.3, 0.3, 0.45), 0.35)
+		death_tween.tween_property(self, "rotation_degrees", -22.0 if is_ally else 22.0, 0.38).set_trans(Tween.TRANS_QUAD)
+		death_tween.tween_property(self, "position:y", position.y + 14.0, 0.38).set_trans(Tween.TRANS_QUAD)
+		death_tween.tween_property(self, "modulate", Color(0.28, 0.26, 0.26, 0.35), 0.38)
 	else:
-		rotation_degrees = -25.0 if is_ally else 25.0
-		modulate = Color(0.3, 0.3, 0.3, 0.45)
+		rotation_degrees = -22.0 if is_ally else 22.0
+		modulate = Color(0.28, 0.26, 0.26, 0.35)
 
 
 ## 방어 태세 시 절제된 금속성 스틸/골드 펄스 연출을 재생한다.

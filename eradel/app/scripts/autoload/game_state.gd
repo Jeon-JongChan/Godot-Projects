@@ -775,34 +775,46 @@ func generate_monsters() -> Array[Dictionary]:
 	return monsters
 
 
-## 회랑(스테이지) 번호와 최대 회랑 수에 따라 스케일링된 몬스터 무리(심층 보스전 최종 회랑 포함)를 생성한다.
+## 회랑(스테이지) 번호와 최대 회랑 수에 따라 수인 3×3 적 진형(심층 보스전 포함)을 생성한다.
 func generate_stage_monsters(stage: int, max_stage: int = 3) -> Array[Dictionary]:
-	var out: Array[Dictionary] = generate_monsters()
-	if out.size() > 3:
-		out = out.slice(0, 3)
+	var tier_mult := 1.0 + monster_tier * 0.25
+	var act_mult := 1.0 + dungeon_activity / 100.0
+	var end_mult := endless_monster_mult()
 	var stage_mult := 1.0 + float(maxi(0, stage - 1)) * 0.22
-	if is_boss_expedition and stage >= max_stage and not out.is_empty():
-		var boss_base := out[0]
-		var b_hp := maxi(1, int(round(float(boss_base["hp"]) * stage_mult * 2.2)))
-		var b_atk := maxi(1, int(round(float(boss_base["attack"]) * stage_mult * 1.45)))
+	var total_mult := tier_mult * act_mult * end_mult * stage_mult
+
+	if is_boss_expedition and stage >= max_stage:
+		var boss_base := generate_monsters()
+		var b0 := boss_base[0]
+		var b_hp := maxi(1, int(round(float(b0["hp"]) * stage_mult * 2.2)))
+		var b_atk := maxi(1, int(round(float(b0["attack"]) * stage_mult * 1.45)))
 		var boss_list: Array[Dictionary] = [{
+			"id": "abyss_lord",
 			"name": "심연의 군주 (균열 핵)",
+			"rank": "boss",
 			"hp": b_hp, "max_hp": b_hp, "attack": b_atk,
+			"grid_cell": Vector2i(1, 1),
+			"size_cells": Vector2i(1, 1),
+			"visual_scale": 1.35,
+			"can_attack": true,
 		}]
-		if out.size() >= 2:
-			var guard := out[1]
+		if boss_base.size() >= 2:
+			var guard := boss_base[1]
 			var g_hp := maxi(1, int(round(float(guard["hp"]) * stage_mult)))
 			var g_atk := maxi(1, int(round(float(guard["attack"]) * stage_mult)))
-			boss_list.append({"name": "심연 근위병", "hp": g_hp, "max_hp": g_hp, "attack": g_atk})
+			boss_list.append({
+				"id": "abyss_guard",
+				"name": "심연 근위병",
+				"rank": "normal",
+				"hp": g_hp, "max_hp": g_hp, "attack": g_atk,
+				"grid_cell": Vector2i(0, 1),
+				"size_cells": Vector2i(1, 1),
+				"visual_scale": 1.0,
+				"can_attack": true,
+			})
 		return boss_list
-	var prefix := "심연 수호자" if stage >= max_stage else "제%d회랑 괴수" % stage
-	for i in range(out.size()):
-		var m := out[i]
-		m["hp"] = maxi(1, int(round(float(m["hp"]) * stage_mult)))
-		m["max_hp"] = m["hp"]
-		m["attack"] = maxi(1, int(round(float(m["attack"]) * stage_mult)))
-		m["name"] = "%s %d" % [prefix, i + 1]
-	return out
+
+	return MonsterDb.build_stage_encounter(stage, max_stage, expeditions_cleared_this_gen, total_mult, _rng)
 
 
 func rng() -> RandomNumberGenerator:

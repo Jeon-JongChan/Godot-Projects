@@ -22,6 +22,12 @@ const WHITE := Color("efe9dc")
 
 const AVATAR := "res://assets/avatar_default.png"
 const TITLE_ART := "res://assets/eradel_title.png"
+const UI_PANEL_GOTHIC := "res://assets/sprites/ui/ui_panel_gothic_9slice.png"
+const UI_PANEL_GOLD := "res://assets/sprites/ui/ui_panel_gold_9slice.png"
+const UI_BTN_NORMAL := "res://assets/sprites/ui/ui_btn_normal_9slice.png"
+const UI_BTN_HOVER := "res://assets/sprites/ui/ui_btn_hover_9slice.png"
+const UI_BTN_PRESSED := "res://assets/sprites/ui/ui_btn_pressed_9slice.png"
+const UI_HP_HATCH := "res://assets/sprites/ui/ui_hp_hatch.png"
 
 
 ## [경량화] 동일한 조합의 StyleBox 를 한 번만 만들어 모든 위젯이 공유한다.
@@ -31,6 +37,8 @@ static var _style_cache := {}
 static var _pixelfx_tex_cache := {}
 static var _pixelfx_meta_cache := {}
 static var _atmosphere_shader: Shader = null
+static var _ui_sfx_cache: Dictionary = {}
+static var _is_transitioning: bool = false
 
 
 ## 공통 고딕 StyleBoxFlat 을 캐시에서 재사용하며, 테두리가 있는 위젯에는 입체감 있는 드롭 섀도우를 부여한다.
@@ -56,6 +64,32 @@ static func style(bg: Color, border: Color = BORDER, radius: int = 8, border_w: 
 	return sb
 
 
+## 9-Slice 고딕 텍스처 StyleBoxTexture 를 캐시에서 재사용한다 (텍스처 부재 시 단색 StyleBoxFlat 폴백).
+static func style_texture(tex_path: String, margin: int = 16, pad_h: int = 12, pad_v: int = 8, tint: Color = Color.WHITE) -> StyleBox:
+	var key := ["tex", tex_path, margin, pad_h, pad_v, tint]
+	if _style_cache.has(key):
+		return _style_cache[key]
+	var tex: Texture2D = load(tex_path) if ResourceLoader.exists(tex_path) else null
+	if tex == null:
+		return style(BG2, BORDER2, 4, 2, pad_h, pad_v)
+	var sb := StyleBoxTexture.new()
+	sb.texture = tex
+	sb.texture_margin_left = margin
+	sb.texture_margin_right = margin
+	sb.texture_margin_top = margin
+	sb.texture_margin_bottom = margin
+	sb.content_margin_left = pad_h
+	sb.content_margin_right = pad_h
+	sb.content_margin_top = pad_v
+	sb.content_margin_bottom = pad_v
+	sb.modulate_color = tint
+	if margin == 0:
+		sb.axis_stretch_horizontal = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+		sb.axis_stretch_vertical = StyleBoxTexture.AXIS_STRETCH_MODE_TILE
+	_style_cache[key] = sb
+	return sb
+
+
 ## 캐시된 StyleBox 개수 (경량화 검증용)
 static func style_cache_size() -> int:
 	return _style_cache.size()
@@ -63,7 +97,12 @@ static func style_cache_size() -> int:
 
 static func panel(bg: Color = BG2, border: Color = BORDER, radius: int = 10) -> PanelContainer:
 	var p := PanelContainer.new()
-	p.add_theme_stylebox_override("panel", style(bg, border, radius))
+	var use_gold: bool = (border == GOLD or border == GOLD2)
+	var tex_path: String = UI_PANEL_GOLD if use_gold else UI_PANEL_GOTHIC
+	if ResourceLoader.exists(tex_path):
+		p.add_theme_stylebox_override("panel", style_texture(tex_path, 16, 12, 10))
+	else:
+		p.add_theme_stylebox_override("panel", style(bg, border, radius))
 	return p
 
 
@@ -88,14 +127,10 @@ static func button(text: String, accent: Color = GOLD) -> Button:
 	b.add_theme_color_override("font_hover_color", WHITE)
 	b.add_theme_color_override("font_pressed_color", accent)
 	b.add_theme_color_override("font_disabled_color", TEXT3)
-	var normal := style(BG3, BORDER2, 6)
-	var hover := style(BG3.lightened(0.06), accent, 6)
-	var pressed := style(accent.darkened(0.6), accent, 6)
-	var disabled := style(BG3.darkened(0.3), BORDER, 6)
-	b.add_theme_stylebox_override("normal", normal)
-	b.add_theme_stylebox_override("hover", hover)
-	b.add_theme_stylebox_override("pressed", pressed)
-	b.add_theme_stylebox_override("disabled", disabled)
+	b.add_theme_stylebox_override("normal", style_texture(UI_BTN_NORMAL, 14, 14, 8))
+	b.add_theme_stylebox_override("hover", style_texture(UI_BTN_HOVER, 14, 14, 8))
+	b.add_theme_stylebox_override("pressed", style_texture(UI_BTN_PRESSED, 14, 14, 8))
+	b.add_theme_stylebox_override("disabled", style_texture(UI_BTN_NORMAL, 14, 14, 8, Color(0.55, 0.55, 0.55, 0.85)))
 	b.focus_mode = Control.FOCUS_NONE
 	_attach_button_juice(b)
 	return b
@@ -104,14 +139,15 @@ static func button(text: String, accent: Color = GOLD) -> Button:
 static func primary_button(text: String, accent: Color = GREEN) -> Button:
 	var b := button(text, accent)
 	b.add_theme_color_override("font_color", WHITE)
-	b.add_theme_stylebox_override("normal", style(accent.darkened(0.45), accent, 6))
-	b.add_theme_stylebox_override("hover", style(accent.darkened(0.3), accent.lightened(0.2), 6))
-	b.add_theme_stylebox_override("pressed", style(accent.darkened(0.6), accent, 6))
+	var tint := Color.WHITE.lerp(accent, 0.35)
+	b.add_theme_stylebox_override("normal", style_texture(UI_BTN_HOVER, 14, 16, 9, tint))
+	b.add_theme_stylebox_override("hover", style_texture(UI_BTN_HOVER, 14, 16, 9, tint.lightened(0.18)))
+	b.add_theme_stylebox_override("pressed", style_texture(UI_BTN_PRESSED, 14, 16, 9, tint))
 	return b
 
 
 ## 다키스트 던전 풍의 각진 흑철/황금 테두리 고딕 버튼 생성 헬퍼.
-## _style_cache 기반 StyleBox 를 재사용해 대장간·결전 UI 의 일관성과 경량화를 유지한다.
+## 9-Slice 텍스처 캐시를 재사용해 대장간·결전 UI 의 일관성과 경량화를 유지한다.
 static func gothic_button(text: String, accent: Color = GOLD) -> Button:
 	var b := Button.new()
 	b.text = text
@@ -120,10 +156,11 @@ static func gothic_button(text: String, accent: Color = GOLD) -> Button:
 	b.add_theme_color_override("font_hover_color", WHITE)
 	b.add_theme_color_override("font_pressed_color", accent.darkened(0.3))
 	b.add_theme_color_override("font_disabled_color", TEXT3)
-	b.add_theme_stylebox_override("normal", style(Color("14110e"), BORDER2, 2, 2, 16, 8))
-	b.add_theme_stylebox_override("hover", style(Color("221c16"), accent.lightened(0.25), 2, 2, 16, 8))
-	b.add_theme_stylebox_override("pressed", style(Color("0b0907"), accent, 2, 2, 16, 8))
-	b.add_theme_stylebox_override("disabled", style(Color("0d0c0a"), BORDER, 2, 1, 16, 8))
+	var hover_tint := Color.WHITE.lerp(accent, 0.22)
+	b.add_theme_stylebox_override("normal", style_texture(UI_BTN_NORMAL, 14, 16, 8))
+	b.add_theme_stylebox_override("hover", style_texture(UI_BTN_HOVER, 14, 16, 8, hover_tint))
+	b.add_theme_stylebox_override("pressed", style_texture(UI_BTN_PRESSED, 14, 16, 8))
+	b.add_theme_stylebox_override("disabled", style_texture(UI_BTN_NORMAL, 14, 16, 8, Color(0.5, 0.5, 0.5, 0.8)))
 	b.focus_mode = Control.FOCUS_NONE
 	_attach_button_juice(b)
 	return b
@@ -180,14 +217,8 @@ static func progress(value: float, maximum: float, color: Color, height: int = 8
 	pb.value = clampf(value, 0.0, maximum)
 	pb.show_percentage = false
 	pb.custom_minimum_size = Vector2(0, height)
-	var bg := StyleBoxFlat.new()
-	bg.bg_color = Color(0, 0, 0, 0.35)
-	bg.set_corner_radius_all(4)
-	var fg := StyleBoxFlat.new()
-	fg.bg_color = color
-	fg.set_corner_radius_all(4)
-	pb.add_theme_stylebox_override("background", bg)
-	pb.add_theme_stylebox_override("fill", fg)
+	pb.add_theme_stylebox_override("background", style(Color(0, 0, 0, 0.35), Color.TRANSPARENT, 4, 0, 0, 0))
+	pb.add_theme_stylebox_override("fill", style(color, Color.TRANSPARENT, 4, 0, 0, 0))
 	return pb
 
 
@@ -339,33 +370,147 @@ static func background(parent: Control, color: Color = BG) -> ColorRect:
 	return bg
 
 
-## 컨테이너 레이아웃 충돌 없이 호버·클릭 타격감을 주는 버튼 self_modulate 마이크로 애니메이션을 연결한다.
+## 컨테이너 레이아웃 충돌 없이 호버·클릭 타격감을 주는 버튼 self_modulate 마이크로 애니메이션과 경량 클릭음을 연결한다.
 static func _attach_button_juice(b: Button) -> void:
-	b.mouse_entered.connect(func():
-		if not is_instance_valid(b) or not b.is_inside_tree() or b.disabled:
+	var run_tw := func(target: Color, dur: float):
+		if not is_instance_valid(b) or not b.is_inside_tree():
 			return
+		if b.has_meta("_ui_juice_tw"):
+			var prev: Variant = b.get_meta("_ui_juice_tw")
+			if prev is Tween and (prev as Tween).is_valid():
+				(prev as Tween).kill()
 		var tw := b.create_tween()
-		tw.tween_property(b, "self_modulate", Color(1.14, 1.10, 1.02), 0.10)
+		b.set_meta("_ui_juice_tw", tw)
+		tw.tween_property(b, "self_modulate", target, dur)
+
+	b.mouse_entered.connect(func():
+		if not is_instance_valid(b) or b.disabled:
+			return
+		run_tw.call(Color(1.14, 1.10, 1.02), 0.09)
 	)
 	b.mouse_exited.connect(func():
-		if not is_instance_valid(b) or not b.is_inside_tree():
-			return
-		var tw := b.create_tween()
-		tw.tween_property(b, "self_modulate", Color.WHITE, 0.12)
+		run_tw.call(Color.WHITE, 0.11)
 	)
 	b.button_down.connect(func():
-		if not is_instance_valid(b) or not b.is_inside_tree() or b.disabled:
+		if not is_instance_valid(b) or b.disabled:
 			return
-		var tw := b.create_tween()
-		tw.tween_property(b, "self_modulate", Color(0.86, 0.82, 0.76), 0.05)
+		run_tw.call(Color(0.86, 0.82, 0.76), 0.05)
+		play_ui_sfx(b, "click")
 	)
 	b.button_up.connect(func():
-		if not is_instance_valid(b) or not b.is_inside_tree():
+		if not is_instance_valid(b):
 			return
 		var target := Color(1.14, 1.10, 1.02) if b.is_hovered() and not b.disabled else Color.WHITE
-		var tw := b.create_tween()
-		tw.tween_property(b, "self_modulate", target, 0.10)
+		run_tw.call(target, 0.09)
 	)
+
+
+## 공용 다크 페이드 씬 전환 헬퍼 (헤드리스 환경에서는 지연 없이 즉시 전환).
+static func transition_to_scene(host: Node, scene_path: String, dur: float = 0.20) -> void:
+	if host == null or not is_instance_valid(host) or not host.is_inside_tree():
+		return
+	var tree := host.get_tree()
+	if tree == null:
+		return
+	if DisplayServer.get_name() == "headless":
+		tree.change_scene_to_file(scene_path)
+		return
+	if _is_transitioning:
+		return
+	_is_transitioning = true
+	var layer := CanvasLayer.new()
+	layer.layer = 100
+	var rect := ColorRect.new()
+	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
+	rect.color = Color(0.03, 0.02, 0.02, 0.0)
+	rect.mouse_filter = Control.MOUSE_FILTER_STOP
+	layer.add_child(rect)
+	tree.root.add_child(layer)
+
+	var tw := tree.create_tween()
+	tw.tween_property(rect, "color:a", 1.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+	tw.tween_callback(func():
+		tree.change_scene_to_file(scene_path)
+	)
+	tw.tween_property(rect, "color:a", 0.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(func():
+		if is_instance_valid(layer):
+			layer.queue_free()
+		_is_transitioning = false
+	)
+
+
+## 모달 카드에 부드러운 페이드인 팝인 연출을 적용한다 (헤드리스 환경에서는 즉시 표시).
+static func animate_modal_in(card: Control, dur: float = 0.16) -> void:
+	if card == null or not is_instance_valid(card) or DisplayServer.get_name() == "headless":
+		return
+	card.modulate.a = 0.0
+	var tw := card.create_tween()
+	tw.tween_property(card, "modulate:a", 1.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+
+## 결과/결산/타이틀 카드들을 순차 스태거 페이드인으로 등장시킨다 (헤드리스 환경에서는 즉시 표시).
+static func animate_stagger_in(nodes: Array, step_delay: float = 0.08, dur: float = 0.22) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	for i in range(nodes.size()):
+		var n: Variant = nodes[i]
+		if n is CanvasItem and is_instance_valid(n):
+			var ci := n as CanvasItem
+			ci.modulate.a = 0.0
+			var tw := ci.create_tween()
+			tw.tween_interval(float(i) * step_delay)
+			tw.tween_property(ci, "modulate:a", 1.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+
+
+## 정적 캐시 기반 경량 프로시저럴 UI 효과음(click/confirm/cancel/turn)을 재생한다.
+static func play_ui_sfx(host: Node, kind: String = "click") -> void:
+	if host == null or not is_instance_valid(host) or not host.is_inside_tree():
+		return
+	if DisplayServer.get_name() == "headless":
+		return
+	var stream: AudioStreamWAV = _get_ui_sfx_stream(kind)
+	if stream == null:
+		return
+	var p := AudioStreamPlayer.new()
+	p.stream = stream
+	p.volume_db = -16.0 if kind == "click" else -13.0
+	host.get_tree().root.add_child(p)
+	p.finished.connect(p.queue_free)
+	p.play()
+
+
+## UI 효과음 WAV 스트림을 1회만 생성해 정적 캐시에 보관한다.
+static func _get_ui_sfx_stream(kind: String) -> AudioStreamWAV:
+	if _ui_sfx_cache.has(kind):
+		return _ui_sfx_cache[kind] as AudioStreamWAV
+	var mix_rate: int = 22050
+	var dur: float = 0.06 if kind == "click" else (0.14 if kind == "turn" else 0.11)
+	var count: int = int(float(mix_rate) * dur)
+	var data := PackedByteArray()
+	data.resize(count * 2)
+	for i in range(count):
+		var t: float = float(i) / float(mix_rate)
+		var s: float = 0.0
+		match kind:
+			"confirm":
+				s = (sin(TAU * 440.0 * t) * 0.55 + sin(TAU * 660.0 * t) * 0.35) * exp(-t * 24.0)
+			"cancel":
+				s = sin(TAU * lerpf(320.0, 210.0, t / dur) * t) * exp(-t * 28.0) * 0.6
+			"turn":
+				s = (sin(TAU * 293.66 * t) * 0.5 + sin(TAU * 587.33 * t) * 0.35) * exp(-t * 18.0)
+			_:
+				s = sin(TAU * 520.0 * t) * exp(-t * 65.0) * 0.5
+		var pcm: int = clampi(int(round(s * 32767.0)), -32768, 32767)
+		data[i * 2] = pcm & 0xFF
+		data[i * 2 + 1] = (pcm >> 8) & 0xFF
+	var wav := AudioStreamWAV.new()
+	wav.format = AudioStreamWAV.FORMAT_16_BITS
+	wav.mix_rate = mix_rate
+	wav.stereo = false
+	wav.data = data
+	_ui_sfx_cache[kind] = wav
+	return wav
 
 
 ## 마우스 입력을 가로채지 않는(MOUSE_FILTER_IGNORE) 고딕 비네팅·횃불 온기 포스트프로세싱 오버레이를 생성해 부착한다.

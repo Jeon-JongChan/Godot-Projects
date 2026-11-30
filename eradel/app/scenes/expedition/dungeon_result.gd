@@ -54,7 +54,8 @@ func _ready() -> void:
 	body.add_child(_build_loot(r))
 
 	# 영지 파문 (스트레스 및 민심 영향)
-	v.add_child(_build_ripple(r))
+	var ripple := _build_ripple(r)
+	v.add_child(ripple)
 
 	# 하단 푸터 및 영지 귀환 액션 버튼
 	var footer := HBoxContainer.new()
@@ -68,6 +69,7 @@ func _ready() -> void:
 	footer.add_child(ret)
 	v.add_child(footer)
 	UiKit.attach_gothic_atmosphere(self, 0.44, 0.16, 0.55 if outcome == "wipe" else 0.0)
+	UiKit.animate_stagger_in([banner, body, ripple, footer], 0.08, 0.22)
 
 	# 심층 보스 봉인 성공 시 속죄/폭군 엔딩 연출 오버레이를 표시한다.
 	if not GameState.pending_ending.is_empty():
@@ -141,6 +143,7 @@ func _show_ending_overlay(ending: Dictionary) -> void:
 		dim.queue_free()
 	)
 	cbtn.add_child(btn_cont)
+	UiKit.animate_modal_in(card)
 	btn_cont.grab_focus()
 
 
@@ -306,6 +309,6 @@ func _build_ripple(r: Dictionary) -> Control:
 func _on_return() -> void:
 	GameState.return_to_estate()
 	if not GameState.pending_succession_summary.is_empty() or GameState.total_stress() >= GameState.MAX_STRESS:
-		get_tree().change_scene_to_file(GameState.SCENE_GAMEOVER)
+		UiKit.transition_to_scene(self, GameState.SCENE_GAMEOVER)
 	else:
-		get_tree().change_scene_to_file(GameState.SCENE_ESTATE)
+		UiKit.transition_to_scene(self, GameState.SCENE_ESTATE)

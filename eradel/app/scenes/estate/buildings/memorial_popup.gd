@@ -32,8 +32,8 @@ func populate(vbox: VBoxContainer) -> void:
 	for t in tabs:
 		var tid: String = str(t["id"])
 		var is_cur: bool = (_active_tab == tid)
-		var btn := UiKit.button(str(t["label"]), t["color"] if is_cur else UiKit.BORDER)
-		btn.custom_minimum_size = Vector2(180, 34)
+		var btn := UiKit.gothic_button(str(t["label"]), t["color"] if is_cur else UiKit.BORDER)
+		btn.custom_minimum_size = Vector2(180, 36)
 		btn.focus_mode = Control.FOCUS_ALL
 		var cur_tid: String = tid
 		btn.pressed.connect(func():

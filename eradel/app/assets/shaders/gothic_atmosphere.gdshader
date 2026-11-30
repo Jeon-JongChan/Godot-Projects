@@ -9,6 +9,8 @@ uniform vec4 vignette_color : source_color = vec4(0.03, 0.02, 0.04, 1.0);
 uniform vec4 torch_tint : source_color = vec4(1.0, 0.62, 0.22, 1.0);
 uniform float torch_warmth : hint_range(0.0, 0.5) = 0.14;
 uniform float danger_pulse : hint_range(0.0, 1.0) = 0.0;
+uniform float boss_phase2 : hint_range(0.0, 1.0) = 0.0;
+uniform float ink_flash : hint_range(0.0, 1.0) = 0.0;
 
 void fragment() {
 	vec2 centered = UV - vec2(0.5);
@@ -26,10 +28,18 @@ void fragment() {
 	float heartbeat = 0.55 + 0.45 * sin(TIME * 4.8);
 	float danger_edge = smoothstep(0.28, 0.78, dist) * danger_pulse * heartbeat * 0.48;
 
+	// 보스 2페이즈 균열 자색(#7C588C) · 암자흑 침식 오라 (아트 바이블 섹션 4.3)
+	float rift_wave = 0.65 + 0.35 * sin(TIME * 2.4 + dist * 4.0);
+	float phase2_edge = smoothstep(0.22, 0.82, dist) * boss_phase2 * rift_wave * 0.52;
+
 	vec3 col = vignette_color.rgb * vig_alpha;
 	col += torch_tint.rgb * warm_ring;
 	col += vec3(0.78, 0.08, 0.12) * danger_edge;
+	col += vec3(0.49, 0.35, 0.55) * phase2_edge;
 
-	float final_alpha = clamp(vig_alpha + warm_ring * 0.35 + danger_edge, 0.0, 0.88);
+	// 아트 바이블 섹션 2: 타격 순간 0.15초 잉크 먹물 히트플래시(배경 먹색 압박)
+	col = mix(col, vec3(0.047, 0.039, 0.035), ink_flash * 0.85);
+
+	float final_alpha = clamp(vig_alpha + warm_ring * 0.35 + danger_edge + phase2_edge * 0.6 + ink_flash * 0.45, 0.0, 0.90);
 	COLOR = vec4(col, final_alpha);
 }

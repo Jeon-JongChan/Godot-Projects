@@ -102,9 +102,16 @@ func _ready() -> void:
 	_setup_focus_neighbors()
 
 	box.add_child(UiKit.hsep(16))
-	var ver := UiKit.label("v0.1 초안 · UI 수정제안서 스케치 적용판", 11, UiKit.TEXT3)
+	var ver := UiKit.label("v0.1 · 에라델의 계승", 11, UiKit.TEXT3)
 	ver.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	box.add_child(ver)
+
+	# 타이틀 요소 순차 페이드인 연출
+	var stagger_nodes: Array[Control] = [tag, name_label, lore]
+	for b in _buttons:
+		stagger_nodes.append(b)
+	stagger_nodes.append(ver)
+	UiKit.animate_stagger_in(stagger_nodes, 0.06, 0.24)
 
 	# 첫 버튼에 포커스 부여
 	new_btn.grab_focus()
@@ -194,7 +201,7 @@ func _show_difficulty_dialog(empty_slot: int) -> void:
 			if sm != null:
 				sm.save_slot(empty_slot, "영주 #%d" % empty_slot)
 			if gs != null:
-				get_tree().change_scene_to_file(gs.SCENE_ESTATE)
+				UiKit.transition_to_scene(self, gs.SCENE_ESTATE)
 		)
 		vbox.add_child(btn)
 		if first_btn == null:
@@ -210,6 +217,7 @@ func _show_difficulty_dialog(empty_slot: int) -> void:
 	)
 	vbox.add_child(cancel_btn)
 
+	UiKit.animate_modal_in(box)
 	if first_btn != null:
 		first_btn.grab_focus()
 
@@ -318,4 +326,5 @@ func _show_slots_full_dialog() -> void:
 	btns.add_child(cancel_btn)
 
 	_slot_full_alert = dim
+	UiKit.animate_modal_in(box)
 	ok_btn.grab_focus()

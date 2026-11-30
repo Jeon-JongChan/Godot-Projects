@@ -18,6 +18,7 @@ func _unhandled_input(event: InputEvent) -> void:
 ## 화면 진입 시 초기화: 고딕 배경 구성 및 파티/로스터 상태 변경 시그널 구독
 func _ready() -> void:
 	UiKit.background(self, UiKit.BG)
+	UiKit.attach_gothic_atmosphere(self, 0.42, 0.14, 0.0)
 	_root = MarginContainer.new()
 	_root.set_anchors_preset(PRESET_FULL_RECT)
 	add_child(_root)
@@ -33,7 +34,7 @@ func _rebuild() -> void:
 
 	var vbox := VBoxContainer.new()
 	_root.add_child(vbox)
-	vbox.add_child(UiKit.top_bar("던전 원정 준비", func(): get_tree().change_scene_to_file(GameState.SCENE_ESTATE)))
+	vbox.add_child(UiKit.top_bar("던전 원정 준비", func(): UiKit.transition_to_scene(self, GameState.SCENE_ESTATE)))
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 16)
@@ -68,11 +69,21 @@ func _rebuild() -> void:
 	var dv := VBoxContainer.new()
 	dv.size_flags_horizontal = SIZE_EXPAND_FILL
 	dv.alignment = BoxContainer.ALIGNMENT_CENTER
+	dv.add_theme_constant_override("separation", 4)
 	dh.add_child(dv)
-	dv.add_child(UiKit.label("목표 던전 — 어둠의 균열 (3개 회랑 연속 돌파)", 14, UiKit.WHITE))
+	dv.add_child(UiKit.label("목표 던전 — 어둠의 균열 (4개 구역 연속 돌파)", 14, UiKit.WHITE))
 	dv.add_child(UiKit.label("\"한번 들어간 자는 같은 모습으로 돌아오지 않는다\"", 11, UiKit.TEXT3))
 	var act_color := UiKit.RED if GameState.dungeon_activity >= 60 else UiKit.GOLD
-	dv.add_child(UiKit.label("활성도 %d%% — 예상 난이도 %s" % [GameState.dungeon_activity, _difficulty_text()], 12, act_color))
+	var info_h := HBoxContainer.new()
+	info_h.add_theme_constant_override("separation", 8)
+	info_h.add_child(UiKit.chip("활성도 %d%% · 난이도 %s" % [GameState.dungeon_activity, _difficulty_text()], act_color))
+	var party_atk: int = 0
+	for pm in GameState.party:
+		party_atk += pm.get_atk() + GameState.party_attack_bonus()
+	info_h.add_child(UiKit.chip("파티 합산 ATK %d" % party_atk, UiKit.GOLD2))
+	if bool(GameState.active_exploit_buff.get("active", false)):
+		info_h.add_child(UiKit.chip("⚔ 원정 축복 ATK +%d · CRIT +%.1f%%" % [GameState.exploit_attack_bonus(), GameState.party_crit_bonus()], UiKit.RED.lightened(0.2)))
+	dv.add_child(info_h)
 	content.add_child(dungeon_panel)
 
 	# 본문 2단: 좌측(현재 파티) + 우측(대기 용병)
@@ -280,6 +291,7 @@ func _show_understaffed_confirm(boss_mode: bool) -> void:
 	)
 	btn_row.add_child(btn_go)
 
+	UiKit.animate_modal_in(card)
 	btn_cancel.grab_focus()
 
 
@@ -293,4 +305,4 @@ func _close_confirm_popup() -> void:
 ## 던전 입장 실행: GameState.start_expedition() 단일 진입점으로 파티 상태를 전환하고 던전 씬으로 이동한다.
 func _on_enter(boss_mode: bool = false) -> void:
 	if GameState.start_expedition(boss_mode):
-		get_tree().change_scene_to_file(GameState.SCENE_DUNGEON)
+		UiKit.transition_to_scene(self, GameState.SCENE_DUNGEON)
