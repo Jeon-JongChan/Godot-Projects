@@ -1,13 +1,12 @@
-# ── Godot 4 Engine Cache & Build ──
+# ── Godot 엔진 캐시 & 빌드 ──
 .godot/
 *.translation
 *.tmp
 *.log
 *.exe
-Godot/build/*
-!Godot/build/run.cmd
+eradel/build/
 
-# ── Tests & Test Runner Files ──
+# ── 테스트 ──
 .tools/
 **/.tools/
 **/.test/
@@ -16,7 +15,7 @@ test/
 *.test.gd
 *.test.tscn
 
-# ── Agent, AI & Dev Tools ──
+# ── 에이전트 · AI · 개발 도구 ──
 .docs/
 .agents/
 .forge/
@@ -24,10 +23,9 @@ test/
 **/.archify/
 **/.graphify/
 node_modules/
-VSCode AMI Tunning/
-개발지시문서 및 자료/*
 
 # ── OS & IDE ──
+.vscode/
 .DS_Store
 Thumbs.db
 *.swp

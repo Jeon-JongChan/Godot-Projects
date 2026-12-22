@@ -5,6 +5,14 @@ extends Resource
 
 enum Status { READY, ON_EXPEDITION, MISSING, DEAD }
 
+## 노숙 등으로 부여되는 용병 상태 디버프 정의 (치료소 처치실과 연동)
+const DEBUFF_CHILLED := "chilled"
+const DEBUFF_SLEEP_DEPRIVED := "sleep_deprived"
+const DEBUFF_INFO: Dictionary = {
+	"chilled": {"name": "오한", "desc": "방어력(PROT) -10% · 상태이상 저항 약화"},
+	"sleep_deprived": {"name": "수면 부족", "desc": "명중(ACC) -10 · 회피(DODGE) -10"},
+}
+
 ## 편성 위치값 종류: 전열 / 중열 / 후열 (열마다 최대 ROW_SLOTS 명 배치 가능)
 enum Row { FRONT, MID, BACK }
 const ROW_NAMES: Array[String] = ["전열", "중열", "후열"]
@@ -33,6 +41,12 @@ const ROW_SLOTS: int = 3
 @export var ring_level: int = 1
 # 패널티는 프로토타입 단계에서는 전투 능력치에 영향을 주지 않으며 순수 기록용으로 사용됨
 @export var penalties: Array[String] = []
+## 노숙 등으로 부여된 전투/저항 디버프 ID 목록 ("chilled", "sleep_deprived")
+@export var debuffs: Array[String] = []
+## 치료소 회복실 사용 후 출진 불가 잔여 카운터 (원정 1회 성공 시 0, 철수 1회당 -1 → 2회 철수 시 해제)
+@export var recovery_lock_retreats: int = 0
+## 치료소 과충전/도핑 일회성 버프 ({stat: "atk"|"prot"|"spd"|"hp", delta: 0.1|-0.1, hp_delta: int})
+@export var doping_buff: Dictionary = {}
 @export var status: int = Status.READY
 
 
@@ -62,8 +76,13 @@ func row_text() -> String:
 	return ROW_NAMES[clampi(row, Row.FRONT, Row.BACK)]
 
 
+## 치료소 회복실 휴양 중(출진 불가) 여부를 반환한다.
+func is_in_recovery() -> bool:
+	return recovery_lock_retreats > 0
+
+
 func is_available() -> bool:
-	return status == Status.READY
+	return status == Status.READY and not is_in_recovery()
 
 
 func is_alive() -> bool:
@@ -72,7 +91,8 @@ func is_alive() -> bool:
 
 func status_text() -> String:
 	match status:
-		Status.READY: return "대기"
+		Status.READY:
+			return "회복중(%d철수)" % recovery_lock_retreats if is_in_recovery() else "대기"
 		Status.ON_EXPEDITION: return "원정중"
 		Status.MISSING: return "실종"
 		Status.DEAD: return "사망"
@@ -88,6 +108,76 @@ func permanent_stress_value() -> int:
 	elif level <= 9:
 		return 10
 	return 15
+
+
+## 지정 디버프 ID 보유 여부를 반환한다.
+func has_debuff(debuff_id: String) -> bool:
+	return debuffs.has(debuff_id)
+
+
+## 지정 디버프 ID를 중복 없이 부여하고 추가 성공 여부를 반환한다.
+func add_debuff(debuff_id: String) -> bool:
+	if not DEBUFF_INFO.has(debuff_id) or debuffs.has(debuff_id):
+		return false
+	debuffs.append(debuff_id)
+	return true
+
+
+## 보유 중인 디버프의 한국어 표시 이름 목록을 반환한다.
+func debuff_names() -> Array[String]:
+	var names: Array[String] = []
+	for d_id in debuffs:
+		var info: Dictionary = DEBUFF_INFO.get(d_id, {})
+		names.append(str(info.get("name", d_id)))
+	return names
+
+
+## 오한 디버프로 인한 상태이상/스트레스 저항 약화 수치를 반환한다.
+func get_stress_resist_penalty() -> int:
+	return 10 if has_debuff(DEBUFF_CHILLED) else 0
+
+
+## 치료소 과충전/도핑 일회성 버프(±10%)를 적용하고 표시 문자열을 반환한다.
+func apply_doping(stat: String, delta: float) -> String:
+	clear_doping()
+	var hp_delta: int = 0
+	if stat == "hp":
+		hp_delta = int(round(float(max_hp) * delta))
+		if hp_delta == 0:
+			hp_delta = 1 if delta > 0.0 else -1
+		max_hp = maxi(10, max_hp + hp_delta)
+		hp = clampi(hp + hp_delta, 1, max_hp)
+	doping_buff = {"stat": stat, "delta": delta, "hp_delta": hp_delta}
+	return doping_label()
+
+
+## 일회성 과충전/도핑 버프를 제거하고 체력 변동이 있었다면 원복한다.
+func clear_doping() -> void:
+	if doping_buff.is_empty():
+		return
+	var hp_delta: int = int(doping_buff.get("hp_delta", 0))
+	if hp_delta != 0:
+		max_hp = maxi(10, max_hp - hp_delta)
+		hp = clampi(hp, 0, max_hp)
+	doping_buff = {}
+
+
+## 활성 과충전/도핑 버프의 한국어 표시 라벨을 반환한다.
+func doping_label() -> String:
+	if doping_buff.is_empty():
+		return ""
+	var stat_names := {"atk": "공격력", "prot": "방어력", "spd": "속도", "hp": "체력"}
+	var s: String = str(doping_buff.get("stat", ""))
+	var d: float = float(doping_buff.get("delta", 0.0))
+	var pct: int = int(round(d * 100.0))
+	return "도핑 %s %+d%%" % [str(stat_names.get(s, s)), pct]
+
+
+## 지정 스탯의 도핑 배율(1.0 + delta)을 반환한다.
+func _doping_mult(stat: String) -> float:
+	if str(doping_buff.get("stat", "")) == stat:
+		return 1.0 + float(doping_buff.get("delta", 0.0))
+	return 1.0
 
 
 ## 저장용 딕셔너리로 직렬화한다.
@@ -108,6 +198,9 @@ func to_dict() -> Dictionary:
 		"helmet_level": helmet_level,
 		"ring_level": ring_level,
 		"penalties": penalties.duplicate(),
+		"debuffs": debuffs.duplicate(),
+		"recovery_lock_retreats": recovery_lock_retreats,
+		"doping_buff": doping_buff.duplicate(true),
 		"status": status,
 	}
 
@@ -134,6 +227,15 @@ static func from_dict(data: Dictionary) -> Mercenary:
 	m.penalties.clear()
 	for p in pens:
 		m.penalties.append(str(p))
+	var dbs: Array = data.get("debuffs", [])
+	m.debuffs.clear()
+	for d in dbs:
+		var d_str: String = str(d)
+		if DEBUFF_INFO.has(d_str) and not m.debuffs.has(d_str):
+			m.debuffs.append(d_str)
+	m.recovery_lock_retreats = maxi(0, int(data.get("recovery_lock_retreats", 0)))
+	var raw_doping = data.get("doping_buff", {})
+	m.doping_buff = raw_doping.duplicate(true) if raw_doping is Dictionary else {}
 	m.status = int(data.get("status", Status.READY))
 	return m
 
@@ -143,7 +245,9 @@ func get_acc() -> int:
 	var base := 90 + level * 2
 	if category == "레인저":
 		base += 5
-	return base
+	if has_debuff(DEBUFF_SLEEP_DEPRIVED):
+		base -= 10
+	return maxi(5, base)
 
 
 ## 다키스트 던전 6대 전투 능력치: 치명타율(CRIT %)을 계산합니다.
@@ -156,17 +260,17 @@ func get_crit() -> float:
 
 ## 무기 강화를 반영한 용병의 기준 공격력(ATK)을 반환합니다 (파티 전투력 요약 표시용).
 func get_atk() -> int:
-	return maxi(1, attack + (weapon_level - 1) * 2)
+	return maxi(1, int(round(float(attack + (weapon_level - 1) * 2) * _doping_mult("atk"))))
 
 
 ## 다키스트 던전 6대 전투 능력치: 최소 피해량(DMG Min)을 계산합니다.
 func get_dmg_min() -> int:
-	return maxi(1, attack - 2 + (weapon_level - 1) * 2)
+	return maxi(1, int(round(float(attack - 2 + (weapon_level - 1) * 2) * _doping_mult("atk"))))
 
 
 ## 다키스트 던전 6대 전투 능력치: 최대 피해량(DMG Max)을 계산합니다.
 func get_dmg_max() -> int:
-	return maxi(2, attack + 3 + (weapon_level - 1) * 3)
+	return maxi(2, int(round(float(attack + 3 + (weapon_level - 1) * 3) * _doping_mult("atk"))))
 
 
 ## 다키스트 던전 6대 전투 능력치: 회피율(DODGE)을 계산합니다.
@@ -174,7 +278,9 @@ func get_dodge() -> int:
 	var base := 8 + level * 3
 	if category == "레인저":
 		base += 6
-	return base
+	if has_debuff(DEBUFF_SLEEP_DEPRIVED):
+		base -= 10
+	return maxi(0, base)
 
 
 ## 다키스트 던전 6대 전투 능력치: 방어력/피해감소율(PROT %)을 계산합니다.
@@ -184,7 +290,11 @@ func get_prot() -> int:
 		prot = 10 + (armor_level - 1) * 3
 	elif category == "성직자":
 		prot = 5 + (armor_level - 1) * 2
-	return prot
+	if has_debuff(DEBUFF_CHILLED):
+		prot -= 10
+	if str(doping_buff.get("stat", "")) == "prot":
+		prot += 10 if float(doping_buff.get("delta", 0.0)) > 0.0 else -10
+	return maxi(0, prot)
 
 
 ## 다키스트 던전 6대 전투 능력치: 턴 속도(SPD)를 계산합니다.
@@ -194,4 +304,4 @@ func get_spd() -> int:
 		spd += 3
 	elif category == "전사":
 		spd -= 1
-	return maxi(1, spd)
+	return maxi(1, int(round(float(spd) * _doping_mult("spd"))))

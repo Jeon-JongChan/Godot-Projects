@@ -12,6 +12,7 @@ static var _sfx_normal_stream: AudioStream = null
 static var _sfx_crit_stream: AudioStream = null
 static var _sprite_tex_cache: Dictionary = {}
 static var _vfx_sheet_cache: Dictionary = {}
+static var _grayscale_mat: ShaderMaterial = null
 var floating_text_pool: ObjectPool = null
 var sfx_pool: ObjectPool = null
 var _anim_sprite: Sprite2D = null
@@ -20,6 +21,7 @@ var _anim_fps: float = 24.0
 var _anim_acc: float = 0.0
 
 signal clicked(unit: BattleUnit)
+signal info_requested(unit: BattleUnit)
 
 # ── 유닛 기본 데이터 ──
 var is_ally: bool = true
@@ -35,9 +37,12 @@ var current_hp: int = 100
 var current_stress: int = 0
 var max_stress: int = 100
 var attack_power: int = 10
+var base_spd: int = 5
 var category_job: String = ""
 
-# ── 전투 상태이상 / 보스 패턴 상태 ──
+# ── 전투 상태이상 / 라운드 단위 버프·디버프 / 보스 패턴 상태 ──
+## 각 항목: {"name": String, "stat": String, "value": float, "turns": int}
+var active_buffs: Array[Dictionary] = []
 var bleed_turns: int = 0
 var bleed_damage: int = 0
 var atk_buff_ratio: float = 0.0
@@ -48,6 +53,8 @@ var boss_phase: int = 1
 var is_dead: bool = false
 var is_active_turn: bool = false
 var is_target_selected: bool = false
+var is_valid_target: bool = false
+var has_acted_round: bool = false
 var base_position: Vector2 = Vector2.ZERO
 
 # ── 시각적 노드 참조 ──
@@ -96,7 +103,11 @@ func setup_as_mercenary(m: Mercenary) -> void:
 	current_hp = m.hp
 	current_stress = m.stress
 	attack_power = m.attack
+	base_spd = m.get_spd()
 	category_job = "%s · %s" % [m.category, m.job]
+	active_buffs.clear()
+	has_acted_round = false
+	_sync_buff_fields()
 	_update_view()
 
 
@@ -110,17 +121,106 @@ func setup_as_monster(mon: Dictionary) -> void:
 	can_attack = bool(mon.get("can_attack", true))
 	is_enraged = bool(mon.get("enraged", false))
 	boss_phase = int(mon.get("phase", 1))
+	active_buffs.clear()
+	has_acted_round = false
 	atk_buff_ratio = 0.0
 	unit_name = mon.get("name", "몬스터")
 	max_hp = mon.get("max_hp", 50)
 	current_hp = mon.get("hp", 50)
 	current_stress = 0
 	attack_power = mon.get("attack", 10)
+	base_spd = int(mon.get("speed", _default_monster_spd(monster_id)))
 	category_job = str(mon.get("role", "어둠의 권속"))
 	if _shadow != null and visual_scale > 1.1:
 		_shadow.scale = Vector2(minf(1.85, visual_scale * 0.95), minf(1.4, visual_scale * 0.8))
 		_shadow.position = Vector2(55.0 * (1.0 - _shadow.scale.x), 158.0 * (1.0 - _shadow.scale.y))
+	_sync_buff_fields()
 	_update_view()
+
+
+## 몬스터 ID별 기본 속도(SPD)를 반환합니다.
+static func _default_monster_spd(m_id: String) -> int:
+	match m_id:
+		MonsterDb.ID_SHADOW_HOUND:
+			return 8
+		MonsterDb.ID_GOLDFANG_WOLF_LORD:
+			return 7
+		MonsterDb.ID_FENRIR_WARCHIEF:
+			return 6
+		MonsterDb.ID_ANCIENT_WOLF_TOTEM:
+			return 1
+		_:
+			return 5
+
+
+## 버프/디버프를 즉시 적용합니다. 동일 이름 효과가 있으면 지속 라운드를 갱신합니다.
+func add_buff(buff_name: String, stat: String, value: float, turns: int) -> void:
+	if is_dead or turns <= 0:
+		return
+	for b in active_buffs:
+		if str(b.get("name", "")) == buff_name and str(b.get("stat", "")) == stat:
+			b["value"] = value
+			b["turns"] = maxi(int(b.get("turns", 0)), turns)
+			_sync_buff_fields()
+			_update_view()
+			return
+	active_buffs.append({
+		"name": buff_name,
+		"stat": stat,
+		"value": value,
+		"turns": turns,
+	})
+	_sync_buff_fields()
+	_update_view()
+
+
+## 지정 스탯("ATK", "PROT", "SPD", "CRIT", "BLEED" 등)에 적용 중인 버프/디버프 합계를 반환합니다.
+func get_stat_buff(stat: String) -> float:
+	var total: float = 0.0
+	for b in active_buffs:
+		if str(b.get("stat", "")) == stat:
+			total += float(b.get("value", 0.0))
+	return total
+
+
+## 버프/디버프가 반영된 현재 실효 속도(SPD)를 반환합니다.
+func get_effective_spd() -> int:
+	var spd_base: int = merc_data.get_spd() if (is_ally and merc_data != null) else base_spd
+	return maxi(1, spd_base + int(round(get_stat_buff("SPD"))))
+
+
+## 라운드 종료 시 모든 버프/디버프 지속 라운드를 1 감소시키고 만료된 항목을 제거합니다.
+func tick_round_buffs() -> Array[String]:
+	var expired: Array[String] = []
+	var remaining: Array[Dictionary] = []
+	for b in active_buffs:
+		var next_turns: int = int(b.get("turns", 0)) - 1
+		if next_turns > 0:
+			b["turns"] = next_turns
+			remaining.append(b)
+		else:
+			expired.append(str(b.get("name", "")))
+	active_buffs = remaining
+	_sync_buff_fields()
+	_update_view()
+	return expired
+
+
+## active_buffs 목록을 기존 전투 필드(atk_buff_ratio, bleed_turns, bleed_damage)와 동기화합니다.
+func _sync_buff_fields() -> void:
+	var atk_pct: float = 0.0
+	var b_turns: int = 0
+	var b_dmg: int = 0
+	for b in active_buffs:
+		var st: String = str(b.get("stat", ""))
+		if st == "ATK":
+			atk_pct += float(b.get("value", 0.0)) / 100.0
+		elif st == "BLEED":
+			b_turns = maxi(b_turns, int(b.get("turns", 0)))
+			b_dmg = maxi(b_dmg, absi(int(round(float(b.get("value", 0.0))))))
+	atk_buff_ratio = atk_pct
+	bleed_turns = b_turns
+	bleed_damage = b_dmg
 
 
 ## 유닛 머리 위에 상태 변화(광폭화, 포효, 출혈, 토템 보호 등) 플로팅 텍스트를 띄웁니다.
@@ -141,16 +241,16 @@ func show_status_popup(text: String, color: Color) -> void:
 func apply_bleed(turns: int, dmg: int) -> void:
 	if is_dead or turns <= 0 or dmg <= 0:
 		return
-	bleed_turns = maxi(bleed_turns, turns)
-	bleed_damage = maxi(bleed_damage, dmg)
-	show_status_popup("🩸 출혈 (%d턴)" % bleed_turns, Color("d93838"))
+	var next_dmg: int = maxi(bleed_damage, dmg)
+	add_buff("출혈", "BLEED", -float(next_dmg), turns)
+	show_status_popup("🩸 출혈 (%d라운드)" % bleed_turns, Color("d93838"))
 
 
 ## 라운드 시작 시 출혈 지속 피해를 1회 정산하고 실제 입힌 피해량을 반환합니다.
+## 지속시간 감소는 라운드 종료 시 tick_round_buffs()에서 일괄 처리합니다.
 func tick_bleed() -> int:
 	if is_dead or bleed_turns <= 0 or bleed_damage <= 0:
 		return 0
-	bleed_turns -= 1
 	var dmg: int = bleed_damage
 	play_take_damage(dmg, false, "bleed")
 	if is_ally and merc_data != null:
@@ -455,6 +555,12 @@ func _update_view() -> void:
 	var badge := ""
 	if bleed_turns > 0:
 		badge += " 🩸%d" % bleed_turns
+	var buff_cnt: int = 0
+	for b in active_buffs:
+		if str(b.get("stat", "")) != "BLEED":
+			buff_cnt += 1
+	if buff_cnt > 0:
+		badge += " ✦%d" % buff_cnt
 	if is_enraged:
 		badge += " 💢"
 	_name_label.text = unit_name
@@ -532,7 +638,7 @@ func heal_stress(amount: int) -> void:
 func set_target_selected(selected: bool) -> void:
 	is_target_selected = selected
 	_head_target_marker.visible = selected
-	_ground_target_bracket.visible = selected
+	_ground_target_bracket.visible = selected or is_valid_target
 
 	if _target_halo_tween and _target_halo_tween.is_valid():
 		_target_halo_tween.kill()
@@ -545,7 +651,53 @@ func set_target_selected(selected: bool) -> void:
 		_target_halo_tween.tween_property(_head_target_marker, "scale", Vector2(0.95, 0.95), 0.35).set_trans(Tween.TRANS_SINE)
 	else:
 		_head_target_marker.scale = Vector2(1.0, 1.0)
-		modulate = Color.WHITE if not is_dead else Color(0.4, 0.4, 0.4, 0.5)
+		if is_dead:
+			modulate = Color(0.4, 0.4, 0.4, 0.5)
+		elif is_valid_target:
+			modulate = Color(1.18, 1.12, 0.95)
+		else:
+			modulate = Color.WHITE
+
+
+## 3단계 대상 선택 시 유효 타겟 하이라이트 상태를 전환합니다.
+func set_valid_target(valid: bool) -> void:
+	is_valid_target = valid and not is_dead
+	_ground_target_bracket.visible = is_target_selected or is_valid_target
+	if is_dead:
+		return
+	if is_valid_target:
+		modulate = Color(1.22, 1.12, 0.92) if not is_target_selected else Color(1.28, 1.1, 1.05)
+	elif not is_target_selected:
+		modulate = Color.WHITE
+
+
+## 턴 소비 완료 시 흑백(Grayscale), 미소비 시 컬러로 스프라이트 표시를 전환합니다.
+func set_turn_consumed(consumed: bool) -> void:
+	has_acted_round = consumed
+	var mat: ShaderMaterial = _get_grayscale_material() if (consumed and not is_dead) else null
+	if _sprite_rect != null:
+		_sprite_rect.material = mat
+	if _unit_shape != null:
+		for child in _unit_shape.get_children():
+			if child is CanvasItem:
+				(child as CanvasItem).material = mat
+
+
+## 흑백 전환용 공유 CanvasItem 셰이더 머티리얼을 지연 생성해 반환합니다.
+static func _get_grayscale_material() -> ShaderMaterial:
+	if _grayscale_mat == null:
+		var sh := Shader.new()
+		sh.code = """
+shader_type canvas_item;
+void fragment() {
+	vec4 c = texture(TEXTURE, UV) * COLOR;
+	float g = dot(c.rgb, vec3(0.299, 0.587, 0.114));
+	COLOR = vec4(vec3(g * 0.78), c.a);
+}
+"""
+		_grayscale_mat = ShaderMaterial.new()
+		_grayscale_mat.shader = sh
+	return _grayscale_mat
 
 
 ## 현재 턴 활성화 상태(한 발 전진, 머리 위 가시관 후광, 발밑 황금 룬 링)를 제어합니다.
@@ -1283,9 +1435,12 @@ func play_defend_effect() -> void:
 	tw.parallel().tween_property(self, "modulate", Color.WHITE, 0.18)
 
 
-## 마우스 클릭 시 시그널 전달
+## 마우스 클릭 시 시그널 전달 (좌클릭: 선택/정보, 우클릭: 정보창 팝업)
 func _gui_input(event: InputEvent) -> void:
 	if is_dead:
 		return
-	if event is InputEventMouseButton and event.pressed and event.button_index == MOUSE_BUTTON_LEFT:
-		clicked.emit(self)
+	if event is InputEventMouseButton and event.pressed:
+		if event.button_index == MOUSE_BUTTON_LEFT:
+			clicked.emit(self)
+		elif event.button_index == MOUSE_BUTTON_RIGHT:
+			info_requested.emit(self)

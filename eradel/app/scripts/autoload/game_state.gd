@@ -12,6 +12,12 @@ signal game_over
 
 const MAX_PARTY := 5
 const MAX_STRESS := 100
+const RECRUIT_RATE_NORMAL := 90
+const RECRUIT_RATE_ELITE := 8
+const RECRUIT_RATE_SPECIAL := 2
+const RECRUIT_BASE_LIMIT_PER_TURN := 5
+const LODGE_BASE_CAPACITY := 8
+const LODGE_CAPACITY_PER_LEVEL := 4
 const TREAT_PENALTY_COST := 80
 const TREAT_BRAND_SURCHARGE := 20
 const MEMORIAL_COST_GOLD := 25
@@ -198,6 +204,19 @@ var pending_ending: Dictionary = {}
 var roster: Array[Mercenary] = []
 var party: Array[Mercenary] = []
 var death_log: Array[Dictionary] = []
+## 이번 턴에 용병모집소에서 사용한 모집 인원 수 (일일/귀환 정산 시 0으로 초기화)
+var recruits_used_this_turn: int = 0
+## 정원 초과 상태로 영지에 복귀했을 때 처리 대기 중인 노숙 초과 인원 수
+var pending_homeless_count: int = 0
+## 치료소 당일 회복실 / 처치실 사용 슬롯 수 (일일 정산 시 리셋)
+var treatment_recovery_used: int = 0
+var treatment_cure_used: int = 0
+
+## 치료소 의식 비용 및 수치 상수
+const CATHEDRAL_PRAYER_COST: int = 600
+const CATHEDRAL_PRAYER_STRESS_RELIEF: int = 25
+const OVERCHARGE_DOPING_COST: int = 100
+const OVERCHARGE_PICK_COUNT: int = 5
 
 # ── 영지 건물 (이름 -> 레벨). 불변 데이터는 BuildingDb 가 공유한다. ──
 var buildings := BuildingDb.default_levels()
@@ -263,6 +282,10 @@ func new_game(difficulty: String = "normal") -> void:
 	roster.clear()
 	party.clear()
 	death_log.clear()
+	recruits_used_this_turn = 0
+	pending_homeless_count = 0
+	treatment_recovery_used = 0
+	treatment_cure_used = 0
 	buildings = BuildingDb.default_levels()
 	last_result = {}
 	# 시작 용병 3명 지급
@@ -393,6 +416,31 @@ func guild_recruit_hp_bonus() -> int:
 	return maxi(0, building_level("용병모집소") - 1) * 5
 
 
+## 영웅숙소 현재 레벨에 따른 최대 용병 수용 인원을 반환한다 (Lv.1=8명, 레벨당 +4명).
+func max_roster_capacity() -> int:
+	return LODGE_BASE_CAPACITY + maxi(0, building_level("영웅숙소") - 1) * LODGE_CAPACITY_PER_LEVEL
+
+
+## 현재 영웅숙소 최대 정원을 초과한 노숙 인원 수를 반환한다.
+func homeless_excess_count() -> int:
+	return maxi(0, roster.size() - max_roster_capacity())
+
+
+## 용병모집소 현재 레벨에 따른 턴당 최대 모집 가능 인원을 반환한다 (기본 5명, 레벨당 +2명).
+func max_recruits_per_turn() -> int:
+	return RECRUIT_BASE_LIMIT_PER_TURN + maxi(0, building_level("용병모집소") - 1) * 2
+
+
+## 이번 턴에 추가로 모집할 수 있는 남은 인원 수를 반환한다.
+func remaining_recruits_this_turn() -> int:
+	return maxi(0, max_recruits_per_turn() - recruits_used_this_turn)
+
+
+## 확률 모집 1회 또는 다중 모집 시 필요한 골드 비용을 반환한다 (낙인·민심 보정 반영).
+func recruit_roll_cost(count: int = 1) -> int:
+	return recruit_cost("일반") * maxi(1, count)
+
+
 # ── 원혼/유품 착취 수식 헬퍼 ──
 ## 현재 난이도(`difficulty_level`)에 해당하는 낙인 디버프 배율(1.0 / 1.5 / 2.0)을 반환한다.
 func difficulty_mult() -> float:
@@ -498,12 +546,71 @@ func ready_merc_count() -> int:
 
 ## 전멸 소프트락 방지용 비상 구제 '하루 휴식' 실행 가능 여부를 판정한다.
 func can_rest_estate_day() -> bool:
-	return ready_merc_count() == 0 and (gold < recruit_cost("일반") or action_points <= 0)
+	return ready_merc_count() == 0 and (gold < recruit_roll_cost(1) or remaining_recruits_this_turn() <= 0 or roster.size() >= max_roster_capacity())
 
 
 # ── 용병 모집 ──
-## 지정 등급의 신규 용병을 고용하고 모집소 레벨 체력 보너스 및 잿빛 혈흔 저주를 반영한다.
+## 등급 확률표(일반 90% / 정예 8% / 특수 2%)에 따라 무작위 등급 문자열을 추첨한다.
+func _roll_recruit_grade() -> String:
+	var roll: int = _rng.randi_range(1, 100)
+	if roll <= RECRUIT_RATE_SPECIAL:
+		return "특수"
+	if roll <= RECRUIT_RATE_SPECIAL + RECRUIT_RATE_ELITE:
+		return "정예"
+	return "일반"
+
+
+## 지정 인원수만큼 확률 모집이 가능한지 검증하고 실패 시 UI 안내 사유를 반환한다.
+func can_recruit_random(count: int = 1) -> Dictionary:
+	if count <= 0:
+		return {"ok": false, "reason": "잘못된 모집 인원입니다."}
+	var cap: int = max_roster_capacity()
+	if roster.size() >= cap:
+		return {"ok": false, "reason": "영웅숙소 정원 초과 (%d/%d명)" % [roster.size(), cap]}
+	var free_slots: int = cap - roster.size()
+	if free_slots < count:
+		return {"ok": false, "reason": "숙소 잔여 정원 부족 (잔여 %d칸 / 필요 %d칸)" % [free_slots, count]}
+	var rem_limit: int = remaining_recruits_this_turn()
+	if rem_limit < count:
+		return {"ok": false, "reason": "이번 턴 모집 횟수 부족 (잔여 %d/%d명)" % [rem_limit, max_recruits_per_turn()]}
+	var cost: int = recruit_roll_cost(count)
+	if not can_afford(cost):
+		return {"ok": false, "reason": "골드 부족 (필요 %dG / 보유 %dG)" % [cost, gold]}
+	return {"ok": true, "reason": ""}
+
+
+## AP 소모 없이 골드와 턴당 모집 횟수를 사용해 지정 인원수만큼 확률 모집을 실행한다.
+func recruit_random(count: int = 1) -> Array[Mercenary]:
+	var check := can_recruit_random(count)
+	if not bool(check.get("ok", false)):
+		return []
+	var cost: int = recruit_roll_cost(count)
+	if not spend(cost):
+		return []
+	recruits_used_this_turn += count
+	var recruited: Array[Mercenary] = []
+	var hp_bonus: int = guild_recruit_hp_bonus()
+	var has_ashen_curse: bool = active_curses.has("curse_ashen_blood")
+	for _i in count:
+		var grade: String = _roll_recruit_grade()
+		var m := Mercenary.create_random(grade, _rng)
+		if hp_bonus > 0:
+			m.max_hp += hp_bonus
+			m.hp = m.max_hp
+		if has_ashen_curse:
+			m.max_hp = maxi(1, int(round(float(m.max_hp) * 0.9)))
+			m.hp = m.max_hp
+		roster.append(m)
+		recruited.append(m)
+	resources_changed.emit()
+	roster_changed.emit()
+	return recruited
+
+
+## 지정 등급의 신규 용병을 고용하고 모집소 레벨 체력 보너스 및 잿빛 혈흔 저주를 반영한다 (구 씬 호환용).
 func recruit(grade: String) -> Mercenary:
+	if roster.size() >= max_roster_capacity():
+		return null
 	var cost: int = recruit_cost(grade)
 	if action_points <= 0:
 		return null
@@ -565,9 +672,25 @@ func remove_from_party(m: Mercenary) -> void:
 	party_changed.emit()
 
 
-## 대기 상태(READY)인 용병을 영지 로스터에서 해고한다. 부상/패널티 보유 용병 유기 시 민심 하락 마찰을 적용한다.
+## 용병 해고 시 필요한 비용(레벨 높을수록 낮아지는 골드 수당 + 고레벨 마나석)을 반환한다.
+func dismiss_cost(m: Mercenary) -> Dictionary:
+	var lv: int = maxi(1, m.level) if m != null else 1
+	# 의도된 기획(트업데이.docx p.6): 레벨이 높을수록 골드 수당은 감소하고 Lv.4 이상은 마나석을 추가 소모한다.
+	var cost_gold: int = maxi(20, 120 - (lv - 1) * 20)
+	var cost_mana: int = 0
+	if lv >= 7:
+		cost_mana = 2
+	elif lv >= 4:
+		cost_mana = 1
+	return {"gold": cost_gold, "mana": cost_mana}
+
+
+## 대기 상태(READY)인 용병을 영지 로스터에서 해고한다. 레벨별 해고 비용과 부상 용병 유기 민심 하락을 적용한다.
 func dismiss_merc(m: Mercenary) -> bool:
 	if m == null or m.status != Mercenary.Status.READY or not roster.has(m):
+		return false
+	var cost := dismiss_cost(m)
+	if not spend(int(cost["gold"]), int(cost["mana"])):
 		return false
 	var has_injury: bool = m.penalties.size() > 0
 	if party.has(m):
@@ -577,8 +700,53 @@ func dismiss_merc(m: Mercenary) -> bool:
 	if has_injury:
 		var morale_loss: int = 8 if brand_stacks >= 3 else 3
 		morale = maxi(0, morale - morale_loss)
+	pending_homeless_count = homeless_excess_count()
 	roster_changed.emit()
 	return true
+
+
+## 숙소 정원 초과 인원수만큼 무작위 생존 용병에게 노숙 디버프(오한/수면 부족)를 부여하고 내역을 반환한다.
+func apply_homeless_debuffs(excess_count: int = -1) -> Array[Dictionary]:
+	var excess: int = homeless_excess_count() if excess_count < 0 else maxi(0, excess_count)
+	pending_homeless_count = 0
+	if excess <= 0 or roster.is_empty():
+		return []
+
+	var candidates: Array[Mercenary] = []
+	for m in roster:
+		if m.is_alive():
+			candidates.append(m)
+	if candidates.is_empty():
+		return []
+
+	# Fisher-Yates 셔플로 초과 인원수만큼 중복 없이 무작위 선정
+	for i in range(candidates.size() - 1, 0, -1):
+		var j: int = _rng.randi_range(0, i)
+		var tmp: Mercenary = candidates[i]
+		candidates[i] = candidates[j]
+		candidates[j] = tmp
+
+	var pool: Array[String] = [Mercenary.DEBUFF_CHILLED, Mercenary.DEBUFF_SLEEP_DEPRIVED]
+	var affected: Array[Dictionary] = []
+	var target_count: int = mini(excess, candidates.size())
+	for idx in range(target_count):
+		var target: Mercenary = candidates[idx]
+		var first_id: String = pool[_rng.randi_range(0, pool.size() - 1)]
+		var second_id: String = pool[1] if first_id == pool[0] else pool[0]
+		var chosen_id: String = first_id
+		if target.has_debuff(first_id) and not target.has_debuff(second_id):
+			chosen_id = second_id
+		target.add_debuff(chosen_id)
+		var d_name: String = str(Mercenary.DEBUFF_INFO.get(chosen_id, {}).get("name", chosen_id))
+		affected.append({
+			"merc": target,
+			"debuff": chosen_id,
+			"debuff_name": d_name,
+		})
+
+	roster_changed.emit()
+	save_game()
+	return affected
 
 
 ## 대장간 레벨에 따른 순수 파티 공격력 보너스(UI 표시용).
@@ -608,6 +776,80 @@ func treat_penalty_cost() -> int:
 
 
 ## 치료소 최종 성공률(레벨 기본치 - 착취 낙인 감소 - 바랜 맹세 저주, 최종 하한 10%)을 반환한다.
+## 치료소 회복실/처치실 동시 수용 침대 수 (초기 1명, 건물 레벨당 +1, 최대 5명).
+func treatment_bed_capacity() -> int:
+	return clampi(building_level("치료소"), 1, 5)
+
+
+## 치료소 회복실: 용병 HP를 100% 회복하고 다음 원정 1회 성공 또는 2회 철수까지 출진 불가 상태로 설정한다.
+func use_recovery_room(m: Mercenary) -> bool:
+	if m == null or not m.is_alive() or m.is_in_recovery():
+		return false
+	if treatment_recovery_used >= treatment_bed_capacity():
+		return false
+	if m.hp >= m.max_hp:
+		return false
+	m.hp = m.max_hp
+	m.recovery_lock_retreats = 2
+	if party.has(m):
+		party.erase(m)
+		party_changed.emit()
+	treatment_recovery_used += 1
+	roster_changed.emit()
+	save_game()
+	return true
+
+
+## 치료소 처치실: 용병의 모든 디버프(오한/수면부족) 및 패널티를 제거한다.
+func use_cure_room(m: Mercenary) -> bool:
+	if m == null or not m.is_alive():
+		return false
+	if treatment_cure_used >= treatment_bed_capacity():
+		return false
+	if m.debuffs.is_empty() and m.penalties.is_empty():
+		return false
+	m.debuffs.clear()
+	m.penalties.clear()
+	treatment_cure_used += 1
+	roster_changed.emit()
+	save_game()
+	return true
+
+
+## 성당 치유 기도회 (600G): 영지 스트레스가 아닌 전체 생존 용병 개인 스트레스만 감소시킨다.
+func use_cathedral_prayer() -> bool:
+	if not can_afford(CATHEDRAL_PRAYER_COST):
+		return false
+	var affected: int = 0
+	for m in roster:
+		if m.is_alive() and m.stress > 0:
+			m.stress = maxi(0, m.stress - CATHEDRAL_PRAYER_STRESS_RELIEF)
+			affected += 1
+	if affected == 0:
+		return false
+	gold -= CATHEDRAL_PRAYER_COST
+	resources_changed.emit()
+	roster_changed.emit()
+	save_game()
+	return true
+
+
+## 과충전 / 도핑 (100G): 선택한 5명 중 랜덤 1명에게 공/방/속/체 중 1개 ±10% 일회성 버프를 부여한다.
+func use_overcharge_doping(selected: Array[Mercenary]) -> Dictionary:
+	if selected.size() != OVERCHARGE_PICK_COUNT or not can_afford(OVERCHARGE_DOPING_COST):
+		return {"ok": false}
+	gold -= OVERCHARGE_DOPING_COST
+	var target: Mercenary = selected[_rng.randi_range(0, selected.size() - 1)]
+	var stats: Array[String] = ["atk", "prot", "spd", "hp"]
+	var chosen_stat: String = stats[_rng.randi_range(0, stats.size() - 1)]
+	var delta: float = 0.1 if _rng.randi_range(0, 1) == 0 else -0.1
+	var label: String = target.apply_doping(chosen_stat, delta)
+	resources_changed.emit()
+	roster_changed.emit()
+	save_game()
+	return {"ok": true, "merc": target, "label": label, "positive": delta > 0.0}
+
+
 func heal_success_rate() -> int:
 	var lv: int = building_level("치료소")
 	# Lv.1~5 에 따른 기본 치료 성공률: 50%, 62%, 74%, 82%, 90%
@@ -821,8 +1063,15 @@ func rng() -> RandomNumberGenerator:
 	return _rng
 
 
-## 던전 출진 단일 진입점: 파티 유효성을 검사하고 파티원 상태를 ON_EXPEDITION으로 통일 전환한다.
+## 던전 출진 단일 진입점: 파티 유효성을 검사(회복실 휴양 중 용병 제외)하고 파티원 상태를 ON_EXPEDITION으로 통일 전환한다.
 func start_expedition(boss_mode: bool = false) -> bool:
+	var valid_party: Array[Mercenary] = []
+	for m in party:
+		if m != null and m.is_available():
+			valid_party.append(m)
+	if valid_party.size() != party.size():
+		party = valid_party
+		party_changed.emit()
 	if party.is_empty():
 		return false
 	if boss_mode and not can_enter_boss_expedition():
@@ -876,23 +1125,39 @@ func finalize_expedition(outcome: String, base_gold: int) -> void:
 		m.status = Mercenary.Status.MISSING
 		death_log.append({"name": m.merc_name, "job": m.job, "level": m.level, "day": day, "missing": true})
 
-	# 전리품
+	# 전리품 및 철수 패널티 (전리품 50% 유실, 생존 출진 용병 스트레스 +15, 영지 스트레스 +10)
 	var gold_gain := 0
 	var mana_gain := 0
+	var retreat_gold_lost := 0
+	var retreat_party_stress := 0
 	match outcome:
 		"clear":
 			gold_gain = base_gold
 			mana_gain = _rng.randi_range(1, 3)
 		"retreat":
-			gold_gain = int(base_gold * 0.3)
+			gold_gain = int(floor(float(base_gold) * 0.5))
+			retreat_gold_lost = maxi(0, base_gold - gold_gain)
+			retreat_party_stress = 15
+			for sm in survivors:
+				sm.stress = clampi(sm.stress + retreat_party_stress, 0, 100)
 		"wipe":
 			gold_gain = 0
+
+	# 치료소 회복실 출진 제한 카운터 갱신 (원정 성공 시 즉시 해제, 철수 시 1 차감 → 2회 철수 시 해제)
+	if outcome == "clear":
+		for rm in roster:
+			if rm.recovery_lock_retreats > 0:
+				rm.recovery_lock_retreats = 0
+	elif outcome == "retreat":
+		for rm in roster:
+			if rm.recovery_lock_retreats > 0:
+				rm.recovery_lock_retreats = maxi(0, rm.recovery_lock_retreats - 1)
 
 	# 스트레스
 	var resolvable_delta := 0
 	match outcome:
 		"clear": resolvable_delta = -8
-		"retreat": resolvable_delta = 5
+		"retreat": resolvable_delta = 10
 		"wipe": resolvable_delta = 10
 	if outcome == "wipe":
 		permanent_gain += 20
@@ -925,6 +1190,8 @@ func finalize_expedition(outcome: String, base_gold: int) -> void:
 		"dead": dead,
 		"missing": missing,
 		"gold_gain": gold_gain,
+		"retreat_gold_lost": retreat_gold_lost,
+		"retreat_party_stress": retreat_party_stress,
 		"mana_gain": mana_gain,
 		"resolvable_delta": resolvable_delta,
 		"permanent_gain": permanent_gain,
@@ -932,7 +1199,10 @@ func finalize_expedition(outcome: String, base_gold: int) -> void:
 		"activity_delta": activity_delta,
 	}
 
-	# 원정 결과(clear/retreat/wipe)와 무관하게 활성 원정 축복 버프를 1회 소비한다.
+	# 원정 결과(clear/retreat/wipe)와 무관하게 활성 원정 축복 버프 및 일회성 도핑 버프를 소멸한다.
+	# (다음 원정에 출정하지 않은 용병과 출정 완료 용병 모두 도핑 소멸 규칙 준수)
+	for rm in roster:
+		rm.clear_doping()
 	if bool(active_exploit_buff.get("active", false)):
 		active_exploit_buff = _default_exploit_buff()
 		if not _suppress_signals:
@@ -1230,6 +1500,10 @@ func begin_succession(custom_rng: RandomNumberGenerator = null) -> bool:
 		roster.append(Mercenary.create_random("일반", r))
 	party.clear()
 	death_log.clear()
+	recruits_used_this_turn = 0
+	pending_homeless_count = 0
+	treatment_recovery_used = 0
+	treatment_cure_used = 0
 	soul_relics.clear()
 	last_result = {}
 
@@ -1391,13 +1665,15 @@ func _run_daily_settlement(r: Dictionary, is_rest: bool) -> void:
 	elif morale <= 25:
 		stress_resolvable = maxi(0, stress_resolvable + 2)
 
-	# 4단계: 일자 경과, 행동력 회복, 대기 용병 회복·실종자 생환, 주점 완화, 파티 해제
+	# 4단계: 일자 경과, 행동력·턴당 모집 횟수 초기화, 실종자 생환(HP 자동 회복 제거 — 치료소에서만 회복), 주점 완화, 파티 해제
 	day += 1
 	action_points = 1 if is_rest else max_action_points
+	recruits_used_this_turn = 0
+	treatment_recovery_used = 0
+	treatment_cure_used = 0
+	pending_homeless_count = homeless_excess_count()
 	for m in roster:
-		if m.status == Mercenary.Status.READY and m.hp > 0:
-			m.hp = mini(m.max_hp, m.hp + int(m.max_hp * 0.3))
-		elif m.status == Mercenary.Status.MISSING:
+		if m.status == Mercenary.Status.MISSING:
 			if _rng.randi_range(1, 100) <= 5:
 				m.status = Mercenary.Status.READY
 				m.hp = maxi(1, int(m.max_hp * 0.1))
@@ -1509,6 +1785,9 @@ func to_dict() -> Dictionary:
 		"unseen_succession_notice": unseen_succession_notice,
 		"buildings": buildings.duplicate(),
 		"death_log": death_log.duplicate(true),
+		"recruits_used_this_turn": recruits_used_this_turn,
+		"treatment_recovery_used": treatment_recovery_used,
+		"treatment_cure_used": treatment_cure_used,
 		"roster": roster_data,
 		"party_indices": party_indices,
 	}
@@ -1601,10 +1880,14 @@ func from_dict(data: Dictionary) -> void:
 			death_log.append(d.duplicate(true))
 
 	roster.clear()
+	recruits_used_this_turn = maxi(0, int(data.get("recruits_used_this_turn", 0)))
+	treatment_recovery_used = maxi(0, int(data.get("treatment_recovery_used", 0)))
+	treatment_cure_used = maxi(0, int(data.get("treatment_cure_used", 0)))
 	var r_data: Array = data.get("roster", [])
 	for m_dict in r_data:
 		if m_dict is Dictionary:
 			roster.append(Mercenary.from_dict(m_dict))
+	pending_homeless_count = homeless_excess_count()
 
 	party.clear()
 	var p_indices: Array = data.get("party_indices", [])

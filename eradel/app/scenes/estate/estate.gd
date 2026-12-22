@@ -51,6 +51,7 @@ var _status_strip_holder: Control = null
 var _curse_popover: Control = null
 var _succession_banner: Control = null
 var _confirm_overlay: Control = null
+var _homeless_overlay: Control = null
 var _btn_rest_day: Button = null
 var _sfx_player: AudioStreamPlayer = null
 var _village_dirty: bool = false
@@ -83,6 +84,7 @@ func _ready() -> void:
 	add_child(_sfx_player)
 	_build_hud()
 	_maybe_show_unseen_succession_banner()
+	call_deferred("_maybe_show_homeless_warning")
 
 	# 5. [옵저버] GameState 시그널 구독 — 상태가 바뀌면 자동으로 HUD 와 건물 배지가 갱신된다
 	GameState.resources_changed.connect(_on_resources_changed)
@@ -637,6 +639,110 @@ func _close_confirm_modal() -> void:
 	_confirm_overlay = null
 
 
+## 정원 초과 상태로 영지에 복귀했을 때 노숙 경고 팝업을 표시한다.
+func _maybe_show_homeless_warning() -> void:
+	if _game_over_transitioning:
+		return
+	var excess: int = GameState.homeless_excess_count()
+	if excess <= 0:
+		GameState.pending_homeless_count = 0
+		return
+	_show_homeless_warning_modal(excess)
+
+
+## [경고: 노숙 인원 발생] 모달을 띄워 '인원 재편성'(영웅숙소) 또는 '계속 진행'(노숙 디버프 부여)을 선택하게 한다.
+func _show_homeless_warning_modal(excess: int) -> void:
+	_close_homeless_modal()
+	var host: Node = _modal_layer if _modal_layer != null else _hud_layer
+	var overlay := Control.new()
+	overlay.set_anchors_preset(PRESET_FULL_RECT)
+	host.add_child(overlay)
+	_homeless_overlay = overlay
+
+	var dim := ColorRect.new()
+	dim.color = Color(0.0, 0.0, 0.0, 0.68)
+	dim.set_anchors_preset(PRESET_FULL_RECT)
+	overlay.add_child(dim)
+
+	var center := CenterContainer.new()
+	center.set_anchors_preset(PRESET_FULL_RECT)
+	center.mouse_filter = MOUSE_FILTER_PASS
+	overlay.add_child(center)
+
+	var card := UiKit.panel(UiKit.BG, UiKit.RED, 12)
+	card.custom_minimum_size = Vector2(560, 0)
+	card.mouse_filter = MOUSE_FILTER_STOP
+	center.add_child(card)
+
+	var v := VBoxContainer.new()
+	v.add_theme_constant_override("separation", 10)
+	card.add_child(v)
+
+	v.add_child(UiKit.title("[경고: 노숙 인원 발생]", 18, UiKit.RED.lightened(0.2)))
+	v.add_child(UiKit.divider())
+
+	var cap: int = GameState.max_roster_capacity()
+	var body_txt := "현재 영지 용병(%d명)이 영웅숙소 최대 수용 인원(%d명)을 %d명 초과했습니다.\n\n" % [GameState.roster.size(), cap, excess]
+	body_txt += "• [인원 재편성]: 영웅숙소를 열어 용병을 해고하거나 로스터를 정리합니다.\n"
+	body_txt += "• [계속 진행]: 초과 인원 %d명만큼 무작위 용병에게 노숙 디버프가 부여됩니다.\n" % excess
+	body_txt += "  - 오한: 방어력(PROT) -10% 및 상태이상 저항 약화\n"
+	body_txt += "  - 수면 부족: 명중(ACC) -10 및 회피(DODGE) -10"
+	var body_lbl := UiKit.label(body_txt, 12, UiKit.TEXT)
+	body_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	v.add_child(body_lbl)
+	v.add_child(UiKit.divider())
+
+	var btn_row := HBoxContainer.new()
+	btn_row.add_theme_constant_override("separation", 12)
+	btn_row.alignment = BoxContainer.ALIGNMENT_END
+	v.add_child(btn_row)
+
+	var btn_reorg := UiKit.gothic_button("인원 재편성", UiKit.GOLD)
+	btn_reorg.custom_minimum_size = Vector2(150, 40)
+	btn_reorg.focus_mode = FOCUS_ALL
+	btn_reorg.pressed.connect(func():
+		_close_homeless_modal()
+		_open_lodge_dismiss_tab()
+	)
+	btn_row.add_child(btn_reorg)
+
+	var btn_continue := UiKit.gothic_button("계속 진행", UiKit.RED)
+	btn_continue.custom_minimum_size = Vector2(150, 40)
+	btn_continue.focus_mode = FOCUS_ALL
+	btn_continue.pressed.connect(func():
+		_close_homeless_modal()
+		var affected := GameState.apply_homeless_debuffs(excess)
+		if not affected.is_empty():
+			var lines: PackedStringArray = []
+			for item in affected:
+				var m: Mercenary = item["merc"]
+				lines.append("• %s (%s): [%s]" % [m.merc_name, m.job, str(item["debuff_name"])])
+			open_confirm_modal("노숙 디버프 적용됨", "숙소 정원 초과로 아래 용병에게 노숙 디버프가 부여되었습니다:\n" + "\n".join(lines), "확인", UiKit.GOLD, Callable())
+	)
+	btn_row.add_child(btn_continue)
+
+	UiKit.animate_modal_in(card)
+	btn_reorg.grab_focus()
+
+
+## 노숙 경고 모달을 안전하게 닫는다.
+func _close_homeless_modal() -> void:
+	if is_instance_valid(_homeless_overlay):
+		_homeless_overlay.queue_free()
+	_homeless_overlay = null
+
+
+## 영웅숙소 팝업의 [용병 해고] 탭을 직접 연다.
+func _open_lodge_dismiss_tab() -> void:
+	var lodge_def := BuildingDb.by_type("lodge")
+	if lodge_def.is_empty():
+		return
+	var pop: BaseBuildingPopup = get_popup(lodge_def)
+	if pop.has_method("select_tab"):
+		pop.call("select_tab", "dismiss")
+	village.zoom_to(lodge_def)
+
+
 ## 저주 아이콘 배지 호버/포커스 시 정확한 이름과 수치 효과를 커스텀 팝오버로 표시한다.
 func _show_curse_popover(curse_id: String, anchor_pos: Vector2) -> void:
 	_hide_curse_popover()
@@ -789,7 +895,7 @@ func _rebuild_roster_dock() -> void:
 	dh.add_child(btn_toggle)
 
 	if _roster_dock_expanded:
-		var dock_title := UiKit.label("영웅 로스터 (%d명)" % GameState.roster.size(), 12, UiKit.GOLD2)
+		var dock_title := UiKit.label("영웅 로스터 (%d/%d명)" % [GameState.roster.size(), GameState.max_roster_capacity()], 12, UiKit.RED if GameState.homeless_excess_count() > 0 else UiKit.GOLD2)
 		dock_title.size_flags_horizontal = SIZE_EXPAND_FILL
 		dh.add_child(dock_title)
 
@@ -919,5 +1025,6 @@ func _on_game_over() -> void:
 	if _game_over_transitioning:
 		return
 	_game_over_transitioning = true
+	_close_homeless_modal()
 	_close_confirm_modal()
 	UiKit.transition_to_scene(self, GameState.SCENE_GAMEOVER)

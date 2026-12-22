@@ -258,6 +258,18 @@ func _build_loot(r: Dictionary) -> Control:
 	var act: int = int(r.activity_delta)
 	var act_text := (("%d%%" % act) if act != 0 else "변화 없음") + (" [속삭이는 균열]" if GameState.active_curses.has("curse_whispering_rift") and str(r.get("outcome", "")) == "clear" else "")
 	v.add_child(_loot_row("활성도", act_text, UiKit.GREEN if act < 0 else UiKit.RED))
+
+	if str(r.get("outcome", "")) == "retreat":
+		v.add_child(UiKit.hsep(6))
+		v.add_child(UiKit.label("⚠ 철수 패널티", 11, UiKit.RED))
+		var lost_gold: int = int(r.get("retreat_gold_lost", 0))
+		var p_stress: int = int(r.get("retreat_party_stress", 15))
+		v.add_child(_loot_row("전리품 50% 유실", "-%dG" % lost_gold, UiKit.RED))
+		v.add_child(_loot_row("생존 용병 스트레스", "+%d" % p_stress, UiKit.RED))
+		v.add_child(_loot_row("영지 스트레스", "+%d" % int(r.get("resolvable_delta", 10)), UiKit.RED))
+
+	v.add_child(UiKit.hsep(4))
+	v.add_child(UiKit.label("※ 귀환·철수 시 체력은 자동 회복되지 않습니다. (치료소 회복실 이용)", 10, UiKit.TEXT3))
 	return panel
 
 

@@ -24,6 +24,18 @@ var _skill_buttons: Array[Button] = []
 func set_skills_enabled(enabled: bool) -> void:
 	for btn in _skill_buttons:
 		btn.disabled = not enabled
+	if not enabled:
+		set_selected_skill(-1)
+
+
+## 2단계 행동 선택 시 현재 선택된 스킬 버튼(0~3)을 강조 표시하고, -1이면 해제합니다.
+func set_selected_skill(index: int) -> void:
+	for i in _skill_buttons.size():
+		var btn: Button = _skill_buttons[i]
+		if i == index:
+			btn.modulate = Color(1.3, 1.18, 0.85)
+		else:
+			btn.modulate = Color.WHITE
 
 
 ## 하단 좌측 다키스트 던전 스타일 영웅 상세 패널을 생성합니다.
@@ -152,10 +164,10 @@ func build() -> Control:
 
 	_skill_buttons.clear()
 	var skill_defs := [
-		{"name": "일반 공격", "icon": "res://assets/sprites/ui/skill_attack.png", "desc": "기본 물리 타격 (1.0배 피해)", "color": Color("c79c38"), "fn": func(): attack_pressed.emit()},
-		{"name": "강타", "icon": "res://assets/sprites/ui/skill_heavy.png", "desc": "치명타 일격 (1.4배 피해)", "color": Color("b33939"), "fn": func(): skill_pressed.emit()},
-		{"name": "방어 태세", "icon": "res://assets/sprites/ui/skill_guard.png", "desc": "피해 감소 & 스트레스 10 진정", "color": Color("4a78a6"), "fn": func(): defend_pressed.emit()},
-		{"name": "집중", "icon": "res://assets/sprites/ui/skill_focus.png", "desc": "정신 집중 & 체력 12 회복", "color": Color("3b9963"), "fn": func(): focus_pressed.emit()},
+		{"name": "일반 공격", "icon": "res://assets/sprites/ui/skill_attack.png", "desc": "기본 물리 타격 (1.0배 피해, 대상 선택)", "color": Color("c79c38"), "fn": func(): attack_pressed.emit()},
+		{"name": "강타", "icon": "res://assets/sprites/ui/skill_heavy.png", "desc": "치명타 일격 (1.4배 피해, 대상 선택)", "color": Color("b33939"), "fn": func(): skill_pressed.emit()},
+		{"name": "방어 태세", "icon": "res://assets/sprites/ui/skill_guard.png", "desc": "2라운드 방어 +25% & 스트레스 10 진정", "color": Color("4a78a6"), "fn": func(): defend_pressed.emit()},
+		{"name": "집중", "icon": "res://assets/sprites/ui/skill_focus.png", "desc": "체력 12 회복 & 2라운드 공격 +20% / 치명 +15%", "color": Color("3b9963"), "fn": func(): focus_pressed.emit()},
 	]
 
 	for i in skill_defs.size():
@@ -301,15 +313,21 @@ func update_hero(unit) -> void:
 		glyph.visible = (loaded_tex == null)
 		glyph.text = str(vs.get("glyph", "⚔"))
 
-	# 6대 스탯 갱신 (ACC, CRIT, DMG, DODGE, PROT, SPD)
+	# 6대 스탯 갱신 (ACC, CRIT, DMG, DODGE, PROT, SPD — 활성 버프 반영)
 	var m: Mercenary = unit.merc_data
 	if m != null:
+		var crit_val: float = m.get_crit() + unit.get_stat_buff("CRIT")
+		var prot_val: int = clampi(m.get_prot() + int(round(unit.get_stat_buff("PROT"))), 0, 80)
+		var spd_val: int = unit.get_effective_spd()
+		var atk_mult: float = maxf(0.1, 1.0 + unit.get_stat_buff("ATK") / 100.0)
+		var dmin: int = maxi(1, int(round(float(m.get_dmg_min()) * atk_mult)))
+		var dmax: int = maxi(dmin, int(round(float(m.get_dmg_max()) * atk_mult)))
 		_stat_labels["ACC"].text = "%d" % m.get_acc()
-		_stat_labels["CRIT"].text = "%.1f%%" % m.get_crit()
-		_stat_labels["DMG"].text = "%d-%d" % [m.get_dmg_min(), m.get_dmg_max()]
+		_stat_labels["CRIT"].text = "%.1f%%" % crit_val
+		_stat_labels["DMG"].text = "%d-%d" % [dmin, dmax]
 		_stat_labels["DODGE"].text = "%d" % m.get_dodge()
-		_stat_labels["PROT"].text = "%d%%" % m.get_prot()
-		_stat_labels["SPD"].text = "%d" % m.get_spd()
+		_stat_labels["PROT"].text = "%d%%" % prot_val
+		_stat_labels["SPD"].text = "%d" % spd_val
 
 		# 대장간 무기/방어구 레벨 갱신
 		_gear_labels["weapon"].text = "⚔ 무기 Lv.%d" % m.weapon_level
@@ -319,5 +337,5 @@ func update_hero(unit) -> void:
 		_stat_labels["CRIT"].text = "5.0%"
 		_stat_labels["DMG"].text = "%d" % unit.attack_power
 		_stat_labels["DODGE"].text = "10"
-		_stat_labels["PROT"].text = "0%"
-		_stat_labels["SPD"].text = "5"
+		_stat_labels["PROT"].text = "%d%%" % int(round(unit.get_stat_buff("PROT")))
+		_stat_labels["SPD"].text = "%d" % unit.get_effective_spd()

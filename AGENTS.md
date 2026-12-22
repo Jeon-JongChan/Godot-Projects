@@ -1,18 +1,20 @@
 # AGENTS.md — Godot-Projects 멀티 에이전트(Antigravity & Codex) 통합 지침
 
-본 저장소(`Godot-Projects`)는 **Antigravity**와 **OpenAI Codex** 양쪽에서 `Claude-Code-Game-Studios` 78종 + Godot/VFX/Sprite 22종(총 100종) 스킬과 49종 전문 에이전트, 14종 규칙을 동일하게 사용할 수 있도록 구성되어 있습니다.
+본 저장소(`Godot-Projects`)는 **Antigravity**와 **OpenAI Codex** 양쪽에서 **`nmsg` 3종 메타 스킬**(`.agent/skills/`)을 진입점으로 두고, 실제 게임 개발 스킬 114종은 `.tools/skills/<stage>/`에 단계별로 격리·인덱싱하여 필요 시점에만 로드하도록 구성되어 있습니다.
 
 ---
 
 ## 1. 스킬·에이전트·문서 경로
 
-- **스킬 (총 100종):**
-  - Antigravity: `.agent/skills/<skill-name>/SKILL.md`
-  - Codex: `.agents/skills/<skill-name>/SKILL.md` (`.agent/skills`와 디렉터리 정션으로 동기화됨)
+- **기본 로드 메타 스킬 (3종):**
+  - Antigravity: `.agent/skills/{nmsg-skills, nmsg-step, nmsg-loop}/SKILL.md`
+  - Codex: `.agents/skills/` (`.agent/skills`와 디렉터리 정션으로 동기화됨)
+- **격리된 게임 개발 스킬 (114종):** `.tools/skills/` (`INDEX.md` 및 `01-setup`~`08-ship`, `shared` 스테이지별 `INDEX.md`)
+- **프로젝트 상태·설계 문서:** `.tools/nmsg-state.md`, `.tools/design/` (`CONTEXT.md`, `game-brief.md`, `gdd/`, `art/`, `registry/`, `slices/`)
 - **전문 에이전트 (49종):** `.agent/agents/<agent-name>.md`
 - **개발 규칙 (14종):** `.agent/rules/<rule-name>.md`
 - **프레임워크 내부 문서·템플릿:** `.agent/docs/`
-- **엔진 레퍼런스 및 협업 원칙:** `docs/engine-reference/`, `docs/COLLABORATIVE-DESIGN-PRINCIPLE.md`, `docs/WORKFLOW-GUIDE.md`
+- **Godot 엔진 레퍼런스:** `.tools/engine-reference/godot/`
 - **실제 Godot 게임 프로젝트:** `eradel/` (`eradel/app/project.godot`)
 
 ---

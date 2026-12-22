@@ -71,8 +71,10 @@ func _rebuild() -> void:
 	dv.alignment = BoxContainer.ALIGNMENT_CENTER
 	dv.add_theme_constant_override("separation", 4)
 	dh.add_child(dv)
-	dv.add_child(UiKit.label("목표 던전 — 어둠의 균열 (4개 구역 연속 돌파)", 14, UiKit.WHITE))
-	dv.add_child(UiKit.label("\"한번 들어간 자는 같은 모습으로 돌아오지 않는다\"", 11, UiKit.TEXT3))
+	var exp_cycle: int = (maxi(0, GameState.expeditions_cleared_this_gen) % 3) + 1
+	var boss_name: String = MonsterDb.stage_boss_name(GameState.expeditions_cleared_this_gen, false)
+	dv.add_child(UiKit.label("목표 던전 — 어둠의 균열 제 %d원정 (3×3 탐험 + 숨겨진 보스방)" % exp_cycle, 14, UiKit.WHITE))
+	dv.add_child(UiKit.label("\"9개 방을 모두 돌파하면 숨겨진 보스 [%s]의 통로가 열립니다.\"" % boss_name, 11, UiKit.TEXT3))
 	var act_color := UiKit.RED if GameState.dungeon_activity >= 60 else UiKit.GOLD
 	var info_h := HBoxContainer.new()
 	info_h.add_theme_constant_override("separation", 8)
@@ -128,11 +130,11 @@ func _difficulty_text() -> String:
 	return "하"
 
 
-## 하단 안내 문구 생성: 파티 편성 인원수 또는 미편성 경고 안내
+## 하단 안내 문구 생성: 파티 편성 인원수 및 철수/미회복 핵심 규칙 안내
 func _footer_hint() -> String:
 	if GameState.party.is_empty():
-		return "⚠ 최소 1명의 용병을 파티에 편성하세요."
-	return "파티 %d명 편성됨. 입장하면 그 날의 원정이 시작됩니다." % GameState.party.size()
+		return "⚠ 최소 1명의 용병을 파티에 편성하세요. (귀환·철수 시 HP 자동 회복 없음)"
+	return "파티 %d명 편성됨 · 철수 시 전리품 50%% 유실 & 스트레스 증가 · 귀환 시 HP 자동 회복 없음" % GameState.party.size()
 
 
 ## 던전 입장 전 편성 보드: 전열/중열/후열 3열 × 열당 3슬롯. 용병은 자신의 위치값 열에만 배치할 수 있다.
@@ -184,26 +186,42 @@ func _build_row_column(row: int) -> Control:
 		if m.row == row:
 			any = true
 			list.add_child(_slot(m, false))
+	# 치료소 회복실 휴양 중인 용병도 비활성 상태로 표시해 사라짐 혼란을 방지한다.
+	for rm in GameState.roster:
+		if rm.row == row and rm.is_alive() and rm.is_in_recovery() and not GameState.party.has(rm):
+			any = true
+			list.add_child(_slot(rm, false, true))
 	if not any:
 		list.add_child(UiKit.label("없음", 11, UiKit.TEXT3))
 	return col
 
 
-## 단일 용병 슬롯 UI 카드 생성: UiKit.merc_card 공용 위젯으로 통합
-func _slot(m: Mercenary, in_party: bool) -> Control:
+## 단일 용병 슬롯 UI 카드 생성: UiKit.merc_card 공용 위젯으로 통합 (회복중/도핑/노숙 디버프 표시 포함)
+func _slot(m: Mercenary, in_party: bool, recovering: bool = false) -> Control:
+	var tags: Array[String] = []
+	if not m.doping_buff.is_empty():
+		tags.append(m.doping_label())
+	if not m.debuffs.is_empty():
+		tags.append("디버프: %s" % ", ".join(m.debuff_names()))
+	var right_chip := m.status_text() if recovering else (" · ".join(tags) if not tags.is_empty() else "")
+	var chip_col := UiKit.GOLD if recovering else (UiKit.RED if not m.debuffs.is_empty() else UiKit.BLUE)
 	return UiKit.merc_card(m, {
-		"bg_color": UiKit.BG3,
-		"border_color": UiKit.BORDER2 if in_party else UiKit.BORDER,
+		"bg_color": Color("1a1714") if recovering else UiKit.BG3,
+		"border_color": UiKit.GOLD.darkened(0.35) if recovering else (UiKit.BORDER2 if in_party else UiKit.BORDER),
 		"portrait_size": 44,
 		"color_name_by_grade": true,
 		"title_size": 13,
 		"show_hp_bar": true,
 		"hp_color": UiKit.RED,
 		"show_penalties": true,
-		"action_text": "빼기" if in_party else "추가",
-		"action_color": UiKit.RED if in_party else UiKit.GOLD,
-		"action_disabled": false if in_party else (GameState.party.size() >= GameState.MAX_PARTY or GameState.party_row_count(m.row) >= Mercenary.ROW_SLOTS),
+		"right_chip_text": right_chip,
+		"right_chip_color": chip_col,
+		"action_text": "회복중" if recovering else ("빼기" if in_party else "추가"),
+		"action_color": UiKit.BORDER if recovering else (UiKit.RED if in_party else UiKit.GOLD),
+		"action_disabled": recovering or (false if in_party else (GameState.party.size() >= GameState.MAX_PARTY or GameState.party_row_count(m.row) >= Mercenary.ROW_SLOTS)),
 		"on_action": func(target: Mercenary):
+			if recovering:
+				return
 			if in_party:
 				GameState.remove_from_party(target)
 			else:

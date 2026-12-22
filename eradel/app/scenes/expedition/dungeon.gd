@@ -11,18 +11,24 @@ const FloatingTextScene = preload("res://scenes/expedition/entities/floating_tex
 
 ## [유한 상태 기계] 전투 진행 단계 정의
 enum BattleState { ROUND_START, ALLY_TURN, ALLY_ACTING, MONSTER_TURN, FINISHED }
+## 3×3 던전 탐험 방 상태 (미발견 / 발견됨 / 클리어)
+enum RoomState { HIDDEN, REVEALED, CLEARED }
 
-## 던전 1회 원정 당 돌파해야 하는 총 구역(회랑) 수 (1·2회랑 일반 + 3회랑 보스)
+## 몬스터 스케일링 기준 최대 단계 (1·2: 일반 방, 3: 10번 숨겨진 보스방)
 const MAX_STAGE: int = 3
-## 갈림길 선택 후 목적지까지 걸어가는 연출 시간(초)
-const WALK_SEC: float = 2.0
+## 3×3 기본 방 수, 중앙 시작 방 ID, 9/9 클리어 시 해금되는 보스방 ID
+const GRID_ROOM_COUNT: int = 9
+const START_ROOM_ID: int = 5
+const BOSS_ROOM_ID: int = 10
+## 방 이동 시 목적지까지 걸어가는 연출 시간(초)
+const WALK_SEC: float = 1.4
 
-## 목적지 종류 (몬스터/보물/이벤트/상점). 마지막 단계는 보스 고정.
+## 방 종류 (몬스터/보물/이벤트/상점). 10번 방은 보스 고정.
 const DEST_TYPES: Array[String] = ["monster", "treasure", "event", "shop"]
-## 갈림길 목적지 가중치 (합계 100 — 전투 중심: 몬스터 70%, 이벤트 14%, 보물 10%, 상점 6%)
-const DEST_WEIGHTS: Dictionary = {"monster": 70, "event": 14, "treasure": 10, "shop": 6}
-const DEST_GLYPH := {"monster": "⚔", "treasure": "💰", "event": "❗", "shop": "🏪", "boss": "☠"}
-const DEST_NAME := {"monster": "몬스터", "treasure": "보물", "event": "이벤트", "shop": "상점", "boss": "심연 수호자"}
+## 일반 방 추첨 가중치 (합계 100 — 전투 중심: 몬스터 65%, 이벤트 15%, 보물 12%, 상점 8%)
+const DEST_WEIGHTS: Dictionary = {"monster": 65, "event": 15, "treasure": 12, "shop": 8}
+const DEST_GLYPH := {"start": "⚑", "monster": "⚔", "treasure": "💰", "event": "❗", "shop": "🏪", "boss": "☠"}
+const DEST_NAME := {"start": "시작 방", "monster": "몬스터", "treasure": "보물", "event": "이벤트", "shop": "상점", "boss": "숨겨진 보스방"}
 
 # ── 노드 및 데이터 ──
 var _root: MarginContainer
@@ -32,6 +38,12 @@ var _party_units: Array = []
 var _monster_units: Array = []
 
 var _current_stage: int = 1
+var _expedition_cycle: int = 1
+var _rooms: Dictionary = {}
+var _current_room: int = START_ROOM_ID
+var _cleared_count: int = 1
+var _boss_unlocked: bool = false
+var _explore_banner: Label = null
 var _monsters_data: Array[Dictionary] = []
 var _base_gold: int = 0
 var _round: int = 0
@@ -39,12 +51,9 @@ var _log: Array[String] = []
 var _finished: bool = false
 var _is_busy: bool = false
 
-# 탐험 진행 상태: "map"(목적지 선택) / "walk"(이동 중) / "node"(상호작용) / "battle"(전투)
+# 탐험 진행 상태: "map"(미니맵 방 선택) / "walk"(이동 중) / "node"(상호작용) / "battle"(전투)
 var _phase: String = "map"
-var _map_overlay: Control = null
-var _dest_choices: Array[String] = []
-var _dest_selected: int = -1
-## 갈림길에서 고른 목적지를 복도에 보여주는 월드 오브젝트(상자·포털·상인·몬스터 실루엣)
+## 선택한 방의 목적지를 복도에 보여주는 월드 오브젝트(상자·포털·상인·몬스터 실루엣)
 var _marker: DungeonEncounterMarker = null
 ## 이동 중 영웅들이 걷는 듯 위아래로 흔들리는 트윈 목록
 var _walk_bobs: Array[Tween] = []
@@ -67,9 +76,13 @@ var _ft_pool: ObjectPool = null
 var _sfx_pool: ObjectPool = null
 
 # ── 턴 진행 변수 ──
+var _turn_queue: Array = []
 var _current_actor = null
 var _selected_target = null
+var _pending_action: String = ""
 var _auto_play: bool = false
+var _info_popup: PanelContainer = null
+var _info_unit = null
 
 # ── 하단 고딕 UI 패널 참조 ──
 
@@ -87,17 +100,18 @@ func _ready() -> void:
 	_root.set_anchors_preset(PRESET_FULL_RECT)
 	add_child(_root)
 
-	# 1회랑 원정 데이터 생성 (기존 게임 로직 준수 + 다단계 회랑 확장)
+	# 3×3 던전 탐험 원정 초기화 (1/2/3클 순환: 탐험+보스1 → 탐험+보스2 → 탐험+보스3)
 	_current_stage = 1
+	_expedition_cycle = (maxi(0, GameState.expeditions_cleared_this_gen) % 3) + 1
 	_monsters_data = []
 	_base_gold = 120 + GameState.dungeon_activity + GameState.rng().randi_range(0, 60)
-	_log.append("어둠의 균열에 진입했다. 편성 위치는 더 이상 바꿀 수 없다. 갈림길에서 목적지를 선택하라.")
+	_init_exploration_grid()
+	_log.append("어둠의 균열 제 %d원정에 진입했다. 하단 미니맵에서 탐험할 방을 선택하라." % _expedition_cycle)
 
 	_build_scene_layout()
 	_setup_fsm_and_pools()
 	_spawn_units()
-	_minimap.refresh(_current_stage, _finished)
-	_begin_map_select()
+	_begin_room_select()
 
 
 ## [유한 상태 기계 & 오브젝트 풀] 전투 상태 전이 표와 데미지 텍스트/효과음 풀을 초기화합니다.
@@ -105,7 +119,7 @@ func _setup_fsm_and_pools() -> void:
 	_fsm.add(BattleState.ROUND_START, func(): _is_busy = false, Callable(), [BattleState.ROUND_START, BattleState.ALLY_TURN, BattleState.MONSTER_TURN, BattleState.FINISHED])
 	_fsm.add(BattleState.ALLY_TURN, func(): _is_busy = false, Callable(), [BattleState.ROUND_START, BattleState.ALLY_ACTING, BattleState.MONSTER_TURN, BattleState.FINISHED])
 	_fsm.add(BattleState.ALLY_ACTING, func(): _is_busy = true; _set_controls_enabled(false), Callable(), [BattleState.ROUND_START, BattleState.ALLY_TURN, BattleState.MONSTER_TURN, BattleState.FINISHED])
-	_fsm.add(BattleState.MONSTER_TURN, func(): _is_busy = true; _set_controls_enabled(false), Callable(), [BattleState.ROUND_START, BattleState.FINISHED])
+	_fsm.add(BattleState.MONSTER_TURN, func(): _is_busy = true; _set_controls_enabled(false), Callable(), [BattleState.ROUND_START, BattleState.ALLY_TURN, BattleState.MONSTER_TURN, BattleState.FINISHED])
 	_fsm.add(BattleState.FINISHED, func(): _finished = true; _is_busy = false; _set_controls_enabled(false), Callable(), [BattleState.FINISHED])
 
 	_ft_pool = ObjectPool.new(func(): return FloatingTextScene.new(), _stage_content, 6)
@@ -166,9 +180,10 @@ func _build_scene_layout() -> void:
 	_hero_panel.focus_pressed.connect(_on_focus_pressed)
 	bottom_hbox.add_child(_hero_panel.build())
 
-	# 하단 우측: 미니맵 및 전투 로그 탭 전환 박스
+	# 하단 우측: 3×3 던전 미니맵 패널 (전투 기록 탭 제거됨)
 	_minimap.auto_turn_pressed.connect(_on_auto_turn_pressed)
 	_minimap.retreat_pressed.connect(func(): _end("retreat"))
+	_minimap.room_selected.connect(_on_room_selected)
 	var right_box := _minimap.build(MAX_STAGE, _log)
 	bottom_hbox.add_child(right_box)
 
@@ -213,6 +228,7 @@ func _spawn_units() -> void:
 		unit.sfx_pool = _sfx_pool
 		unit.setup_as_mercenary(m)
 		unit.clicked.connect(_on_unit_clicked)
+		unit.info_requested.connect(_on_unit_info_requested)
 		_party_units.append(unit)
 
 	# 2. 적 몬스터 배치 (현재 회랑)
@@ -221,12 +237,7 @@ func _spawn_units() -> void:
 
 ## 현재 회랑 데이터(_monsters_data)를 바탕으로 적 몬스터 유닛을 우측 3×3 (9칸) 진형에 소환합니다.
 func _spawn_stage_monsters() -> void:
-	for old_mon in _monster_units:
-		if is_instance_valid(old_mon):
-			if old_mon.get_parent() == _stage_content:
-				_stage_content.remove_child(old_mon)
-			old_mon.queue_free()
-	_monster_units.clear()
+	_clear_monster_units()
 
 	var monster_count := _monsters_data.size()
 	var fallback_slots: Array[Vector2i] = []
@@ -246,7 +257,8 @@ func _spawn_stage_monsters() -> void:
 		_spawn_single_monster_unit(mon, fallback_slots[i])
 
 	_select_default_target()
-	_top_bar.set_quest_text("구역: %d/%d · 처치: 0 / %d" % [_current_stage, MAX_STAGE, _monster_units.size()])
+	var room_title: String = "숨겨진 보스방" if _current_room == BOSS_ROOM_ID else "%d번 방" % _current_room
+	_top_bar.set_quest_text("제 %d원정 · %s (%d/9) · 처치: 0 / %d" % [_expedition_cycle, room_title, _cleared_count, _monster_units.size()])
 
 
 ## 단일 몬스터 데이터를 3×3 적 진형 좌표(또는 2×3 거대 보스 중심 좌표)에 소환하여 등록합니다.
@@ -275,6 +287,7 @@ func _spawn_single_monster_unit(mon: Dictionary, fallback_cell: Vector2i = Vecto
 	unit.sfx_pool = _sfx_pool
 	unit.setup_as_monster(mon)
 	unit.clicked.connect(_on_unit_clicked)
+	unit.info_requested.connect(_on_unit_info_requested)
 	_monster_units.append(unit)
 	return unit
 
@@ -304,25 +317,165 @@ func _set_target(target) -> void:
 		target.set_target_selected(true)
 
 
-## 유닛 클릭 이벤트 핸들러
+## 유닛 클릭 이벤트 핸들러 (3단계 대상 선택 실행 / 캐릭터 정보창 팝업)
 func _on_unit_clicked(unit) -> void:
-	if _finished:
+	if _finished or unit == null or unit.is_dead:
 		return
-	if unit.is_ally and _phase != "battle":
-		_hero_panel.update_hero(unit)
-		return
-	if _is_busy:
-		return
-	if not unit.is_ally and not unit.is_dead:
+	if _phase == "battle" and not _is_busy and not _pending_action.is_empty() and not unit.is_ally:
+		var act := _pending_action
+		_clear_pending_action()
 		_set_target(unit)
+		_execute_ally_attack(1.4 if act == "skill" else 1.0, act == "skill")
+		return
+	if unit.is_ally:
+		if _phase != "battle":
+			_hero_panel.update_hero(unit)
+		_show_unit_info_popup(unit)
+		return
+	if not _is_busy:
+		_set_target(unit)
+	_show_unit_info_popup(unit)
 
 
-## 새로운 전투 라운드를 시작합니다. 횃불 광원 감소를 처리합니다.
+## 우클릭 시 대상 선택 여부와 무관하게 캐릭터 정보창 팝업을 엽니다.
+func _on_unit_info_requested(unit) -> void:
+	if _finished or unit == null or unit.is_dead:
+		return
+	_show_unit_info_popup(unit)
+
+
+## 캐릭터 상세 스탯 및 버프/디버프 잔여 라운드를 보여주는 정보창 팝업을 표시합니다.
+func _show_unit_info_popup(unit) -> void:
+	_close_unit_info_popup()
+	if unit == null or not is_instance_valid(unit):
+		return
+	_info_unit = unit
+
+	_info_popup = UiKit.panel(Color(0.06, 0.05, 0.05, 0.95), UiKit.GOLD, 10)
+	_info_popup.custom_minimum_size = Vector2(300, 0)
+	# 클릭한 유닛을 가리지 않도록 아군은 우측 상단, 적은 좌측 상단에 배치
+	_info_popup.position = Vector2(950, 14) if unit.is_ally else Vector2(20, 14)
+	_info_popup.z_index = 40
+	_stage_panel.add_child(_info_popup)
+
+	var vbox := VBoxContainer.new()
+	vbox.add_theme_constant_override("separation", 6)
+	_info_popup.add_child(vbox)
+
+	# 상단 제목 행 (이름 + 진영 태그 + 닫기 버튼)
+	var header := HBoxContainer.new()
+	header.add_theme_constant_override("separation", 6)
+	vbox.add_child(header)
+
+	var side_tag := "[아군]" if unit.is_ally else "[적군]"
+	var title := UiKit.label("%s %s" % [side_tag, unit.unit_name], 14, UiKit.GOLD if unit.is_ally else Color("ff7a7a"))
+	title.size_flags_horizontal = SIZE_EXPAND_FILL
+	header.add_child(title)
+
+	var close_btn := UiKit.button("✕", UiKit.TEXT)
+	close_btn.custom_minimum_size = Vector2(26, 24)
+	close_btn.pressed.connect(_close_unit_info_popup)
+	header.add_child(close_btn)
+
+	# 직업/등급 및 현재 라운드 행동 상태 (컬러/흑백)
+	var turn_state := "현재 턴" if unit.is_active_turn else ("행동 완료 (흑백)" if unit.has_acted_round else "행동 대기 (컬러)")
+	var sub_lbl := UiKit.label("%s · %s" % [unit.category_job, turn_state], 11, Color("b8aa96"))
+	sub_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(sub_lbl)
+
+	# HP & 스트레스
+	var hp_text := "HP: %d / %d" % [unit.current_hp, unit.max_hp]
+	if unit.is_ally:
+		hp_text += "   |   스트레스: %d / %d" % [unit.current_stress, unit.max_stress]
+	vbox.add_child(UiKit.label(hp_text, 12, UiKit.WHITE))
+
+	# 6대 스탯 요약 (ATK / DEF / SPD / CRIT / ACC / DODGE)
+	var atk_str: String
+	var def_str: String
+	var spd_str: String
+	var crit_str: String
+	var acc_str: String
+	var dodge_str: String
+	if unit.is_ally and unit.merc_data != null:
+		var m: Mercenary = unit.merc_data
+		var atk_mult: float = maxf(0.1, 1.0 + unit.get_stat_buff("ATK") / 100.0)
+		var dmin: int = maxi(1, int(round(float(m.get_dmg_min()) * atk_mult)))
+		var dmax: int = maxi(dmin, int(round(float(m.get_dmg_max()) * atk_mult)))
+		atk_str = "%d-%d" % [dmin, dmax]
+		def_str = "%d%%" % clampi(m.get_prot() + int(round(unit.get_stat_buff("PROT"))), 0, 80)
+		spd_str = "%d" % unit.get_effective_spd()
+		crit_str = "%.1f%%" % (m.get_crit() + unit.get_stat_buff("CRIT"))
+		acc_str = "%d" % m.get_acc()
+		dodge_str = "%d" % m.get_dodge()
+	else:
+		atk_str = "%d" % _effective_monster_attack(unit)
+		def_str = "%d%%" % int(round(unit.get_stat_buff("PROT")))
+		spd_str = "%d" % unit.get_effective_spd()
+		crit_str = "%.1f%%" % (10.0 + unit.get_stat_buff("CRIT"))
+		acc_str = "90"
+		dodge_str = "5"
+
+	var stat_grid := GridContainer.new()
+	stat_grid.columns = 2
+	stat_grid.add_theme_constant_override("h_separation", 14)
+	stat_grid.add_theme_constant_override("v_separation", 3)
+	vbox.add_child(stat_grid)
+	for pair in [
+		["ATK", atk_str], ["DEF(PROT)", def_str],
+		["SPD", spd_str], ["CRIT", crit_str],
+		["ACC", acc_str], ["DODGE", dodge_str],
+	]:
+		stat_grid.add_child(UiKit.label("%s: %s" % [pair[0], pair[1]], 11, Color("e6decb")))
+
+	# 버프/디버프 잔여 라운드 목록 (영지 도핑·노숙 디버프 포함)
+	if unit.is_ally and unit.merc_data != null:
+		var m_ref: Mercenary = unit.merc_data
+		if not m_ref.doping_buff.is_empty():
+			vbox.add_child(UiKit.label("• %s (이번 원정 한정)" % m_ref.doping_label(), 11, UiKit.BLUE.lightened(0.2)))
+		if not m_ref.debuffs.is_empty():
+			vbox.add_child(UiKit.label("• 노숙 디버프: %s" % ", ".join(m_ref.debuff_names()), 11, UiKit.RED.lightened(0.2)))
+	var sep := ColorRect.new()
+	sep.custom_minimum_size = Vector2(0, 1)
+	sep.color = Color("3b3124")
+	vbox.add_child(sep)
+
+	vbox.add_child(UiKit.label("적용 중인 버프 / 디버프", 11, UiKit.GOLD))
+	if unit.active_buffs.is_empty():
+		vbox.add_child(UiKit.label("• 없음", 11, Color("8a7f70")))
+	else:
+		for b in unit.active_buffs:
+			var b_name: String = str(b.get("name", "효과"))
+			var b_stat: String = str(b.get("stat", ""))
+			var b_val: float = float(b.get("value", 0.0))
+			var b_turns: int = int(b.get("turns", 0))
+			var is_debuff: bool = (b_val < 0.0 or b_stat == "BLEED")
+			var val_txt: String
+			if b_stat == "BLEED":
+				val_txt = "매 라운드 -%d HP" % absi(int(round(b_val)))
+			elif b_stat == "ATK" or b_stat == "PROT" or b_stat == "CRIT":
+				val_txt = "%s%s%.0f%%" % [b_stat, "+" if b_val >= 0.0 else "", b_val]
+			else:
+				val_txt = "%s%s%.0f" % [b_stat, "+" if b_val >= 0.0 else "", b_val]
+			var line_col := Color("ff7878") if is_debuff else Color("7de0a8")
+			vbox.add_child(UiKit.label("• %s (%s) — %d라운드" % [b_name, val_txt, b_turns], 11, line_col))
+
+
+## 열려 있는 캐릭터 정보창 팝업을 닫습니다.
+func _close_unit_info_popup() -> void:
+	if _info_popup != null and is_instance_valid(_info_popup):
+		_info_popup.queue_free()
+	_info_popup = null
+	_info_unit = null
+
+
+## 새로운 전투 라운드를 시작합니다. 횃불 광원 감소, 출혈 정산, 속도+난수 혼합 턴 큐 생성을 수행합니다.
 func _start_next_round() -> void:
 	if _finished or not _fsm.go(BattleState.ROUND_START):
 		return
 	_round += 1
-	_top_bar.set_round_text("제 %d 구역 · %d 라운드" % [_current_stage, _round])
+	_reset_round_flags()
+	var room_label: String = "숨겨진 보스방" if _current_room == BOSS_ROOM_ID else "%d번 방" % _current_room
+	_top_bar.set_round_text("제 %d원정 · %s · %d 라운드" % [_expedition_cycle, room_label, _round])
 	_minimap.set_retreat_disabled(_round < 1)
 
 	# 라운드 경과에 따른 횃불 광원 감소 (긴장감 부여)
@@ -331,30 +484,102 @@ func _start_next_round() -> void:
 
 	_add_log("[제 %d 라운드] 교전이 격화됩니다. (광원 %d%%)" % [_round, _torchlight])
 
-	# 2라운드부터 아군 출혈 지속 피해(2턴 DoT) 정산
+	# 2라운드부터 아군 출혈 지속 피해 정산 (지속 라운드 감소는 라운드 종료 시 일괄 수행)
 	if _round > 1:
 		for ally in _party_units:
 			if is_instance_valid(ally) and not ally.is_dead and ally.bleed_turns > 0:
 				var bdmg: int = ally.tick_bleed()
 				if bdmg > 0:
-					_add_log("🩸 %s 출혈 피해 -%d (남은 %d턴)" % [ally.unit_name, bdmg, ally.bleed_turns])
+					_add_log("🩸 %s 출혈 피해 -%d (남은 %d라운드)" % [ally.unit_name, bdmg, ally.bleed_turns])
 					if ally.current_hp <= 0:
 						_add_log("☠ %s 출혈로 쓰러짐!" % ally.unit_name)
 		if _check_battle_end():
 			return
 
+	_build_round_turn_queue()
 	_run_round_sequence()
 
 
-## 라운드 내 아군 및 적군의 턴을 순차적으로 관리합니다.
+## 매 라운드 시작 시 생존한 아군·적군 전원의 최종 행동력(속도 + Random(0,10) + 버프 - 디버프)을 계산해 정렬합니다.
+func _build_round_turn_queue() -> void:
+	_turn_queue.clear()
+	var rng := GameState.rng()
+	for u in _party_units:
+		if is_instance_valid(u) and not u.is_dead:
+			var eff_spd: int = u.get_effective_spd()
+			var init_val: int = eff_spd + rng.randi_range(0, 10)
+			u.set_meta("eff_spd", eff_spd)
+			u.set_meta("initiative", init_val)
+			_turn_queue.append(u)
+	for m in _monster_units:
+		if is_instance_valid(m) and not m.is_dead and m.can_attack:
+			var eff_spd: int = m.get_effective_spd()
+			var init_val: int = eff_spd + rng.randi_range(0, 10)
+			m.set_meta("eff_spd", eff_spd)
+			m.set_meta("initiative", init_val)
+			_turn_queue.append(m)
+	_turn_queue.sort_custom(_compare_turn_order)
+
+
+## 속도+난수 행동력 내림차순 비교자.
+## 난수 범위가 0~10이므로 실효 속도 격차가 10 이상이면 init_a >= init_b 가 항상 성립하며,
+## 동점 시 속도 우선 판정으로 스탯 격차 10 이상 시 100% 선공을 보장합니다.
+func _compare_turn_order(a, b) -> bool:
+	var init_a: int = int(a.get_meta("initiative", 0))
+	var init_b: int = int(b.get_meta("initiative", 0))
+	if init_a != init_b:
+		return init_a > init_b
+	var spd_a: int = int(a.get_meta("eff_spd", 0))
+	var spd_b: int = int(b.get_meta("eff_spd", 0))
+	if spd_a != spd_b:
+		return spd_a > spd_b
+	return a.is_ally and not b.is_ally
+
+
+## 현재 라운드 큐에서 아직 행동하지 않은 다음 생존 유닛을 반환합니다.
+func _get_next_turn_actor():
+	for u in _turn_queue:
+		if is_instance_valid(u) and not u.is_dead and not u.get_meta("acted", false):
+			return u
+	return null
+
+
+## 라운드 종료 시 생존한 모든 아군·적군의 버프/디버프 지속 라운드를 1 감소시킵니다.
+func _end_round_tick_buffs() -> void:
+	for u in _party_units:
+		if is_instance_valid(u) and not u.is_dead and not u.active_buffs.is_empty():
+			var expired: Array[String] = u.tick_round_buffs()
+			for b_name in expired:
+				_add_log("⏳ %s 의 [%s] 효과가 종료되었다." % [u.unit_name, b_name])
+	for m in _monster_units:
+		if is_instance_valid(m) and not m.is_dead and not m.active_buffs.is_empty():
+			m.tick_round_buffs()
+	if _info_popup != null and is_instance_valid(_info_popup) and is_instance_valid(_info_unit) and not _info_unit.is_dead:
+		_show_unit_info_popup(_info_unit)
+
+
+## 라운드 내 아군·적군 혼합 속도순 턴을 1명씩 순차 진행합니다.
 func _run_round_sequence() -> void:
 	if _check_battle_end():
 		return
 
-	var actor = _get_next_alive_ally()
-	if actor != null:
+	var actor = _get_next_turn_actor()
+	if actor == null:
+		# 라운드 내 모든 생존 유닛 행동 완료 → 버프 지속시간 1 감소 후 다음 라운드 시작
+		_current_actor = null
+		_clear_pending_action()
+		_end_round_tick_buffs()
+		if not _check_battle_end():
+			_auto_play = false
+			_reset_round_flags()
+			_start_next_round()
+		return
+
+	if actor.is_ally:
+		# 1단계: 속도순 아군 캐릭터 활성화
 		_fsm.go(BattleState.ALLY_TURN)
 		_current_actor = actor
+		_clear_pending_action()
 		actor.set_active_turn(true)
 		_hero_panel.update_hero(actor)
 		UiKit.play_ui_sfx(self, "turn")
@@ -370,43 +595,65 @@ func _run_round_sequence() -> void:
 			_set_controls_enabled(true)
 	else:
 		_current_actor = null
+		_clear_pending_action()
 		_hero_panel.update_hero(null)
-		await _run_monsters_turn()
+		await _run_single_monster_turn(actor)
 		if not is_instance_valid(self) or not is_inside_tree() or _finished:
 			return
-
 		if not _check_battle_end():
-			_auto_play = false
-			_reset_round_flags()
-			_start_next_round()
+			_run_round_sequence()
 
 
-## 다음 행동할 아군 유닛을 속도(SPD) 우선순위에 따라 반환합니다.
-func _get_next_alive_ally():
-	var best = null
-	var best_spd := -999
-	for unit in _party_units:
-		if not unit.is_dead and not unit.get_meta("acted", false):
-			var spd: int = unit.merc_data.get_spd() if unit.merc_data != null else 0
-			if best == null or spd > best_spd:
-				best = unit
-				best_spd = spd
-	return best
-
-
-## 라운드 플래그 초기화
+## 라운드 플래그 및 흑백/컬러 시각 상태를 초기화합니다 (라운드 시작 시 전원 컬러 복귀).
 func _reset_round_flags() -> void:
 	for u in _party_units:
-		u.set_meta("acted", false)
+		if is_instance_valid(u):
+			u.set_meta("acted", false)
+			u.set_turn_consumed(false)
 	for u in _monster_units:
-		u.set_meta("acted", false)
+		if is_instance_valid(u):
+			u.set_meta("acted", false)
+			u.set_turn_consumed(false)
 
 
-## 전투 중 키보드 단축키(1~4)로 4대 스킬을 즉시 실행합니다 (아트 바이블 UX 접근성 규칙).
+## 2단계 행동 선택 → 3단계 유효 대상 하이라이트 상태로 진입합니다.
+func _enter_target_select(action_type: String, skill_idx: int) -> void:
+	_pending_action = action_type
+	_hero_panel.set_selected_skill(skill_idx)
+	for m in _monster_units:
+		if is_instance_valid(m) and not m.is_dead:
+			m.set_valid_target(true)
+	var label := "강타" if action_type == "skill" else "일반 공격"
+	_show_explore_banner("🎯 [%s] 대상 선택: 하이라이트된 적을 클릭하세요 (동일 스킬 재입력 시 선택 대상 공격 · ESC 취소)" % label)
+
+
+## 대기 중인 대상 선택 상태를 해제하고 유효 타겟 하이라이트를 정리합니다.
+func _clear_pending_action() -> void:
+	_pending_action = ""
+	_hero_panel.set_selected_skill(-1)
+	for m in _monster_units:
+		if is_instance_valid(m):
+			m.set_valid_target(false)
+	if _phase == "battle" and _explore_banner != null and is_instance_valid(_explore_banner):
+		_explore_banner.visible = false
+
+
+## 전투 중 키보드 단축키(1~4) 및 ESC(팝업/대상선택 취소)를 처리합니다.
 func _unhandled_input(event: InputEvent) -> void:
-	if _finished or _phase != "battle" or _is_busy or _auto_play or _current_actor == null:
+	if _finished:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_ESCAPE:
+			if _info_popup != null and is_instance_valid(_info_popup):
+				_close_unit_info_popup()
+				get_viewport().set_input_as_handled()
+				return
+			if not _pending_action.is_empty():
+				_clear_pending_action()
+				get_viewport().set_input_as_handled()
+				return
+		if _phase != "battle" or _is_busy or _auto_play or _current_actor == null:
+			return
 		match event.keycode:
 			KEY_1, KEY_KP_1:
 				_on_attack_pressed()
@@ -422,30 +669,41 @@ func _unhandled_input(event: InputEvent) -> void:
 				get_viewport().set_input_as_handled()
 
 
-## 1번 스킬: 아군 일반 공격 실행
+## 1번 스킬: 일반 공격 대상 선택(2→3단계) 또는 동일 스킬 재입력 시 즉시 실행
 func _on_attack_pressed() -> void:
 	if _is_busy or _auto_play or _current_actor == null:
 		return
-	_execute_ally_attack(1.0, false)
+	if _pending_action == "attack":
+		_clear_pending_action()
+		_execute_ally_attack(1.0, false)
+	else:
+		_enter_target_select("attack", 0)
 
 
-## 2번 스킬: 아군 강타/스킬 공격 실행 (1.4배 피해)
+## 2번 스킬: 강타 대상 선택(2→3단계) 또는 동일 스킬 재입력 시 즉시 실행 (1.4배 피해)
 func _on_skill_pressed() -> void:
 	if _is_busy or _auto_play or _current_actor == null:
 		return
-	_execute_ally_attack(1.4, true)
+	if _pending_action == "skill":
+		_clear_pending_action()
+		_execute_ally_attack(1.4, true)
+	else:
+		_enter_target_select("skill", 1)
 
 
-## 3번 스킬: 방어 태세 (스트레스 10 진정 및 방어 강화)
+## 3번 스킬: 방어 태세 (스트레스 10 진정 + 2라운드 방어율 +25% 버프 즉시 적용)
 func _on_defend_pressed() -> void:
 	if _is_busy or _auto_play or _current_actor == null or not _fsm.go(BattleState.ALLY_ACTING):
 		return
 
+	_clear_pending_action()
 	var actor = _current_actor
 	actor.set_meta("acted", true)
 	_set_controls_enabled(false)
 
-	_add_log("🛡 %s 이(가) 방어 태세를 취하며 숨을 고른다. (스트레스 -10)" % actor.unit_name)
+	actor.add_buff("방어 태세", "PROT", 25.0, 2)
+	_hero_panel.update_hero(actor)
+	_add_log("🛡 %s 이(가) 방어 태세를 취한다. (2라운드 PROT +25%%, 스트레스 -10)" % actor.unit_name)
 	actor.heal_stress(10)
 	actor.play_defend_effect()
 
@@ -458,6 +716,7 @@ func _on_defend_pressed() -> void:
 	if not is_instance_valid(self) or not is_inside_tree() or _finished:
 		return
 	actor.set_active_turn(false)
+	actor.set_turn_consumed(true)
 	_is_busy = false
 
 	if _check_battle_end():
@@ -465,11 +724,12 @@ func _on_defend_pressed() -> void:
 	_run_round_sequence()
 
 
-## 4번 스킬: 집중 (체력 12 회복 및 정신 집중)
+## 4번 스킬: 집중 (체력 12 회복 + 2라운드 공격력 +20% / 치명타 +15% 버프 즉시 적용)
 func _on_focus_pressed() -> void:
 	if _is_busy or _auto_play or _current_actor == null or not _fsm.go(BattleState.ALLY_ACTING):
 		return
 
+	_clear_pending_action()
 	var actor = _current_actor
 	actor.set_meta("acted", true)
 	_set_controls_enabled(false)
@@ -478,9 +738,11 @@ func _on_focus_pressed() -> void:
 	actor.current_hp = mini(actor.max_hp, actor.current_hp + heal_amt)
 	if actor.merc_data != null:
 		actor.merc_data.hp = actor.current_hp
-	actor._update_view()
+	actor.add_buff("집중", "ATK", 20.0, 2)
+	actor.add_buff("집중 조준", "CRIT", 15.0, 2)
+	_hero_panel.update_hero(actor)
 
-	_add_log("✦ %s 이(가) 집중하여 상처를 수습했다. (+%d HP)" % [actor.unit_name, heal_amt])
+	_add_log("✦ %s 이(가) 집중했다. (+%d HP, 2라운드 ATK +20%% · CRIT +15%%)" % [actor.unit_name, heal_amt])
 
 	# 치유 플로팅 텍스트 팝업
 	var ft: FloatingText = null
@@ -501,6 +763,7 @@ func _on_focus_pressed() -> void:
 	if not is_instance_valid(self) or not is_inside_tree() or _finished:
 		return
 	actor.set_active_turn(false)
+	actor.set_turn_consumed(true)
 	_is_busy = false
 
 	if _check_battle_end():
@@ -512,6 +775,7 @@ func _on_focus_pressed() -> void:
 func _on_auto_turn_pressed() -> void:
 	if _is_busy or _auto_play:
 		return
+	_clear_pending_action()
 	_auto_play = true
 	_set_controls_enabled(false)
 	if _current_actor != null:
@@ -520,11 +784,12 @@ func _on_auto_turn_pressed() -> void:
 		_run_round_sequence()
 
 
-## 아군 공격 애니메이션 및 데미지 적용
+## 아군 공격 애니메이션 및 데미지 적용 (버프 ATK/CRIT 반영 + 행동 완료 흑백 전환)
 func _execute_ally_attack(multiplier: float = 1.0, is_skill: bool = false) -> void:
 	if _current_actor == null or not _fsm.go(BattleState.ALLY_ACTING):
 		return
 
+	_clear_pending_action()
 	var target = _selected_target
 	if target == null or target.is_dead:
 		_select_default_target()
@@ -538,15 +803,19 @@ func _execute_ally_attack(multiplier: float = 1.0, is_skill: bool = false) -> vo
 	var actor = _current_actor
 	actor.set_meta("acted", true)
 
+	var atk_buff_mult: float = maxf(0.1, 1.0 + actor.get_stat_buff("ATK") / 100.0)
+	var eff_mult: float = multiplier * atk_buff_mult
+	var crit_bonus: float = GameState.party_crit_bonus() + actor.get_stat_buff("CRIT")
+
 	var eval := _dmg_pipeline.resolve_attack(
 		actor.merc_data,
 		null,
 		int(actor.attack_power),
-		multiplier,
+		eff_mult,
 		is_skill,
 		GameState.party_attack_bonus(),
 		GameState.rng(),
-		GameState.party_crit_bonus()
+		crit_bonus
 	)
 	var final_dmg: int = int(eval.get("damage", 1))
 	var is_crit: bool = eval.get("is_crit", false)
@@ -580,6 +849,7 @@ func _execute_ally_attack(multiplier: float = 1.0, is_skill: bool = false) -> vo
 	if not is_instance_valid(self) or not is_inside_tree() or _finished:
 		return
 	actor.set_active_turn(false)
+	actor.set_turn_consumed(true)
 
 	if target.is_dead:
 		_select_default_target()
@@ -640,7 +910,7 @@ func _cast_warchief_roar(mon) -> void:
 	_trigger_ink_hit_flash(0.14)
 	for m in _monster_units:
 		if is_instance_valid(m) and not m.is_dead:
-			m.atk_buff_ratio = maxf(m.atk_buff_ratio, MonsterDb.WARCHIEF_ROAR_ATK_BONUS)
+			m.add_buff("전쟁 포효", "ATK", MonsterDb.WARCHIEF_ROAR_ATK_BONUS * 100.0, 3)
 			if m.monster_id == MonsterDb.ID_IRONCLAW_BERSERKER and not m.is_enraged:
 				m.is_enraged = true
 				m.show_status_popup("💢 광폭화!", Color("ff4444"))
@@ -670,6 +940,9 @@ func _perform_monster_single_attack(mon, target, atk_mult: float = 1.0, hit_labe
 		null, target.merc_data, eff_atk, atk_mult, false, 0, rng
 	)
 	var dmg: int = int(eval.get("damage", 1))
+	var prot_buff: float = clampf(target.get_stat_buff("PROT"), 0.0, 60.0)
+	if prot_buff > 0.0:
+		dmg = maxi(1, int(round(float(dmg) * (1.0 - prot_buff / 100.0))))
 	var is_crit: bool = eval.get("is_crit", false)
 
 	_add_log("%s 의 %s! → %s 에게 %d 피해%s" % [
@@ -721,6 +994,9 @@ func _perform_goldfang_front_sweep(boss) -> void:
 				null, t.merc_data, eff_atk, MonsterDb.GOLDFANG_SWEEP_ATK_MULT, false, 0, rng
 			)
 			var dmg: int = int(eval.get("damage", 1))
+			var prot_buff: float = clampf(t.get_stat_buff("PROT"), 0.0, 60.0)
+			if prot_buff > 0.0:
+				dmg = maxi(1, int(round(float(dmg) * (1.0 - prot_buff / 100.0))))
 			var is_crit: bool = eval.get("is_crit", false)
 			t.play_take_damage(dmg, is_crit, "slam")
 			t.add_stress(10)
@@ -733,98 +1009,95 @@ func _perform_goldfang_front_sweep(boss) -> void:
 	await get_tree().create_timer(0.75).timeout
 
 
-## 적 몬스터들의 연속 턴 실행 (수인 5종 고유 행동 패턴 반영)
-func _run_monsters_turn() -> void:
+## 혼합 속도순 턴제에서 단일 몬스터 1체의 턴을 실행합니다 (수인 5종 고유 행동 패턴 반영).
+func _run_single_monster_turn(mon) -> void:
 	if not _fsm.go(BattleState.MONSTER_TURN):
 		return
-	_add_log("--- 몬스터들의 역습! ---")
+	if _finished or not is_instance_valid(mon) or mon.is_dead:
+		_is_busy = false
+		return
 
-	var alive_monsters: Array = []
-	for m in _monster_units:
-		if is_instance_valid(m) and not m.is_dead:
-			alive_monsters.append(m)
+	mon.set_meta("acted", true)
+	if not mon.can_attack:
+		mon.set_turn_consumed(true)
+		_is_busy = false
+		return
 
-	for mon in alive_monsters:
-		if _finished or not is_instance_valid(mon) or mon.is_dead:
-			continue
-		if not mon.can_attack:
-			continue
+	var alive_allies := _alive_allies()
+	if alive_allies.is_empty():
+		_is_busy = false
+		return
 
-		var alive_allies := _alive_allies()
-		if alive_allies.is_empty():
-			break
+	mon.set_active_turn(true)
+	await get_tree().create_timer(0.18).timeout
+	if not is_instance_valid(self) or not is_inside_tree() or _finished or not is_instance_valid(mon):
+		return
 
-		mon.set_active_turn(true)
-		await get_tree().create_timer(0.18).timeout
+	# 1) 펜리르 워치프: 1라운드 및 매 3라운드마다 전쟁 포효 발동
+	if mon.monster_id == MonsterDb.ID_FENRIR_WARCHIEF and (_round == 1 or (_round - 1) % 3 == 0):
+		_cast_warchief_roar(mon)
+		await get_tree().create_timer(0.32).timeout
 		if not is_instance_valid(self) or not is_inside_tree() or _finished or not is_instance_valid(mon):
 			return
 
-		# 1) 펜리르 워치프: 1라운드 및 매 3라운드마다 전쟁 포효 발동
-		if mon.monster_id == MonsterDb.ID_FENRIR_WARCHIEF and (_round == 1 or (_round - 1) % 3 == 0):
-			_cast_warchief_roar(mon)
+	# 2) 베오울프 골드팽: 페이즈 전환 및 1P 토템 소환 / 2P 전열 쓸기
+	if mon.monster_id == MonsterDb.ID_GOLDFANG_WOLF_LORD:
+		if mon.boss_phase == 1 and float(mon.current_hp) <= float(mon.max_hp) * MonsterDb.GOLDFANG_PHASE2_HP_RATIO:
+			mon.boss_phase = 2
+			mon.monster_data["phase"] = 2
+			mon.show_status_popup("👑 2페이즈 각성!", Color("ffaa22"))
+			mon.play_vfx_oneshot("res://assets/sprites/vfx/rage/status/rage/rage.png", Color("7c588c"), Vector2(1.6, 1.6))
+			_add_log("👑 %s 이(가) 야성을 해방하며 2페이즈에 돌입했다!" % mon.unit_name)
+			set_boss_phase2_atmosphere(true)
+			trigger_screen_shake(7.5, 0.25)
+			_trigger_ink_hit_flash(0.18)
 			await get_tree().create_timer(0.32).timeout
 			if not is_instance_valid(self) or not is_inside_tree() or _finished or not is_instance_valid(mon):
 				return
 
-		# 2) 베오울프 골드팽: 페이즈 전환 및 1P 토템 소환 / 2P 전열 쓸기
-		if mon.monster_id == MonsterDb.ID_GOLDFANG_WOLF_LORD:
-			if mon.boss_phase == 1 and float(mon.current_hp) <= float(mon.max_hp) * MonsterDb.GOLDFANG_PHASE2_HP_RATIO:
-				mon.boss_phase = 2
-				mon.monster_data["phase"] = 2
-				mon.show_status_popup("👑 2페이즈 각성!", Color("ffaa22"))
-				mon.play_vfx_oneshot("res://assets/sprites/vfx/rage/status/rage/rage.png", Color("7c588c"), Vector2(1.6, 1.6))
-				_add_log("👑 %s 이(가) 야성을 해방하며 2페이즈에 돌입했다!" % mon.unit_name)
-				set_boss_phase2_atmosphere(true)
-				trigger_screen_shake(7.5, 0.25)
-				_trigger_ink_hit_flash(0.18)
+		if mon.boss_phase == 1:
+			if not _has_alive_totem():
+				_summon_ancient_wolf_totem(mon)
 				await get_tree().create_timer(0.32).timeout
 				if not is_instance_valid(self) or not is_inside_tree() or _finished or not is_instance_valid(mon):
 					return
-
-			if mon.boss_phase == 1:
-				if not _has_alive_totem():
-					_summon_ancient_wolf_totem(mon)
-					await get_tree().create_timer(0.32).timeout
-					if not is_instance_valid(self) or not is_inside_tree() or _finished or not is_instance_valid(mon):
-						return
+			alive_allies = _alive_allies()
+			if not alive_allies.is_empty():
 				var t1 = alive_allies[GameState.rng().randi_range(0, alive_allies.size() - 1)]
 				await _perform_monster_single_attack(mon, t1, 1.0, "족장의 강타")
-			else:
-				await _perform_goldfang_front_sweep(mon)
 		else:
-			# 3) 아이언클로 버서커: HP 50% 이하 시 광폭화 자동 각성 → 2회 공격
-			if mon.monster_id == MonsterDb.ID_IRONCLAW_BERSERKER and not mon.is_enraged:
-				if float(mon.current_hp) <= float(mon.max_hp) * MonsterDb.BERSERKER_ENRAGE_HP_RATIO:
-					mon.is_enraged = true
-					mon.monster_data["enraged"] = true
-					mon.show_status_popup("💢 광폭화! 2회 공격", Color("ff4444"))
-					_add_log("💢 %s 이(가) 피에 굶주려 광폭화했다! (2회 공격)" % mon.unit_name)
+			await _perform_goldfang_front_sweep(mon)
+	else:
+		# 3) 아이언클로 버서커: HP 50% 이하 시 광폭화 자동 각성 → 2회 공격
+		if mon.monster_id == MonsterDb.ID_IRONCLAW_BERSERKER and not mon.is_enraged:
+			if float(mon.current_hp) <= float(mon.max_hp) * MonsterDb.BERSERKER_ENRAGE_HP_RATIO:
+				mon.is_enraged = true
+				mon.monster_data["enraged"] = true
+				mon.show_status_popup("💢 광폭화! 2회 공격", Color("ff4444"))
+				_add_log("💢 %s 이(가) 피에 굶주려 광폭화했다! (2회 공격)" % mon.unit_name)
 
-			var hit_count: int = 2 if (mon.monster_id == MonsterDb.ID_IRONCLAW_BERSERKER and mon.is_enraged) else 1
-			var hit_label: String = "출혈 물기" if mon.monster_id == MonsterDb.ID_SHADOW_HOUND else ("광폭 연격" if hit_count > 1 else "맹공")
-			for hit_idx in hit_count:
-				alive_allies = _alive_allies()
-				if alive_allies.is_empty() or _finished or not is_instance_valid(mon) or mon.is_dead:
-					break
-				var target = alive_allies[GameState.rng().randi_range(0, alive_allies.size() - 1)]
-				await _perform_monster_single_attack(mon, target, 1.0, hit_label)
-				if not is_instance_valid(self) or not is_inside_tree() or _finished:
-					return
-				if _check_battle_end():
-					_is_busy = false
-					return
+		var hit_count: int = 2 if (mon.monster_id == MonsterDb.ID_IRONCLAW_BERSERKER and mon.is_enraged) else 1
+		var hit_label: String = "출혈 물기" if mon.monster_id == MonsterDb.ID_SHADOW_HOUND else ("광폭 연격" if hit_count > 1 else "맹공")
+		for hit_idx in hit_count:
+			alive_allies = _alive_allies()
+			if alive_allies.is_empty() or _finished or not is_instance_valid(mon) or mon.is_dead:
+				break
+			var target = alive_allies[GameState.rng().randi_range(0, alive_allies.size() - 1)]
+			await _perform_monster_single_attack(mon, target, 1.0, hit_label)
+			if not is_instance_valid(self) or not is_inside_tree() or _finished:
+				return
+			if _check_battle_end():
+				_is_busy = false
+				return
 
-		if not is_instance_valid(self) or not is_inside_tree() or _finished:
-			return
-		if is_instance_valid(mon):
-			mon.set_active_turn(false)
-		await get_tree().create_timer(0.12).timeout
-		if not is_instance_valid(self) or not is_inside_tree() or _finished:
-			return
-
-		if _check_battle_end():
-			_is_busy = false
-			return
+	if not is_instance_valid(self) or not is_inside_tree() or _finished:
+		return
+	if is_instance_valid(mon):
+		mon.set_active_turn(false)
+		mon.set_turn_consumed(true)
+	await get_tree().create_timer(0.12).timeout
+	if not is_instance_valid(self) or not is_inside_tree() or _finished:
+		return
 
 	_is_busy = false
 
@@ -844,14 +1117,16 @@ func _check_battle_end() -> bool:
 		if not u.is_dead:
 			alive_monster_count += 1
 
-	_top_bar.set_quest_text("구역: %d/%d · 처치: %d / %d" % [_current_stage, MAX_STAGE, _monster_units.size() - alive_monster_count, _monster_units.size()])
+	var room_title: String = "숨겨진 보스방" if _current_room == BOSS_ROOM_ID else "%d번 방" % _current_room
+	_top_bar.set_quest_text("제 %d원정 · %s (%d/9) · 처치: %d / %d" % [_expedition_cycle, room_title, _cleared_count, _monster_units.size() - alive_monster_count, _monster_units.size()])
 
 	if alive_monster_count == 0:
-		if _current_stage < MAX_STAGE:
-			advance_stage_now()
+		if _current_room == BOSS_ROOM_ID:
+			_add_log("★ 제 %d원정 숨겨진 보스방 정복 완료!" % _expedition_cycle)
+			_rooms[BOSS_ROOM_ID]["state"] = RoomState.CLEARED
+			_end("clear")
 			return true
-		_add_log("★ 어둠의 균열 전 구역(%d/%d) 정복 완료!" % [MAX_STAGE, MAX_STAGE])
-		_end("clear")
+		_complete_current_room()
 		return true
 
 	if alive_party_count == 0:
@@ -862,34 +1137,66 @@ func _check_battle_end() -> bool:
 	return false
 
 
-## 미니맵의 지정 구역(1~3회랑)에 맞는 몬스터 무리 생성을 GameState 도메인 규칙에 위임합니다.
+## 현재 방(일반 방 1~9 또는 10번 숨겨진 보스방)에 맞는 몬스터 무리 생성을 GameState 도메인 규칙에 위임합니다.
 func _generate_stage_monsters(stage: int) -> Array[Dictionary]:
 	return GameState.generate_stage_monsters(stage, MAX_STAGE)
 
 
-## 현재 회랑 처치 후 다음 회랑으로 전진하고 미니맵 및 다음 적군 웨이브를 갱신합니다.
+## 하위 호환 래퍼: 비전투 노드 완료 시 현재 방을 클리어 처리합니다.
 func advance_stage_now() -> void:
-	_current_stage += 1
+	_complete_current_room()
+
+
+## 현재 스테이지에 남아 있는 적 몬스터 노드를 모두 정리한다 (방 클리어/다음 단계 전환 시 반투명 시체 잔존 방지).
+func _clear_monster_units() -> void:
+	for old_mon in _monster_units:
+		if is_instance_valid(old_mon):
+			if old_mon.get_parent() == _stage_content:
+				_stage_content.remove_child(old_mon)
+			old_mon.queue_free()
+	_monster_units.clear()
+	_selected_target = null
+
+
+## 현재 방을 클리어 처리하고 상하좌우 인접 방의 안개를 걷습니다. 9/9 달성 시 10번 숨겨진 보스방을 해금합니다.
+func _complete_current_room() -> void:
 	_auto_play = false
 	_is_busy = false
-	_base_gold += 60 * _current_stage
+	_clear_pending_action()
+	_close_unit_info_popup()
+	_clear_monster_units()
 
-	# 다음 구역 이동 시 생존 아군 짧은 숨고르기 (HP 15% 회복, 스트레스 6 진정)
+	var was_cleared: bool = int(_rooms.get(_current_room, {}).get("state", RoomState.HIDDEN)) == RoomState.CLEARED
+	if _rooms.has(_current_room):
+		_rooms[_current_room]["state"] = RoomState.CLEARED
+	if not was_cleared and _current_room >= 1 and _current_room <= GRID_ROOM_COUNT:
+		_cleared_count += 1
+		_base_gold += 35 + 15 * _expedition_cycle
+
+	# 상하좌우 인접 미발견 방을 발견됨(Revealed)으로 전환
+	for nb in _adjacent_rooms(_current_room):
+		if _rooms.has(nb) and int(_rooms[nb]["state"]) == RoomState.HIDDEN:
+			_rooms[nb]["state"] = RoomState.REVEALED
+
 	for unit in _party_units:
-		if is_instance_valid(unit) and not unit.is_dead:
-			var rec := maxi(4, int(round(float(unit.max_hp) * 0.15)))
-			unit.current_hp = mini(unit.max_hp, unit.current_hp + rec)
-			if unit.merc_data != null:
-				unit.merc_data.hp = unit.current_hp
-			unit.heal_stress(6)
+		if not is_instance_valid(unit):
+			continue
+		if unit.is_dead:
+			# 전사한 아군은 결과 정산용 참조만 유지하고 다음 단계 화면에서는 완전히 숨긴다.
+			unit.visible = false
+		else:
 			unit.set_active_turn(false)
+			unit.set_turn_consumed(false)
 			unit._update_view()
 
-	_minimap.refresh(_current_stage, _finished)
-	_minimap.switch_right_tab(true)
+	# 9/9 전체 방 클리어 시 숨겨진 10번 보스방 해금 + 지진/붉은 균열 연출
+	if _cleared_count >= GRID_ROOM_COUNT and not _boss_unlocked:
+		_boss_unlocked = true
+		_rooms[BOSS_ROOM_ID]["state"] = RoomState.REVEALED
+		_trigger_boss_unlock_fx()
+
 	_reset_round_flags()
-	_add_log("▶ 다음 갈림길(%d/%d)로 전진! (보상 +%dG, 파티 정비 완료)" % [_current_stage, MAX_STAGE, 60 * _current_stage])
-	_begin_map_select()
+	_begin_room_select()
 
 
 ## 스킬 커맨드 버튼 활성화/비활성화 처리
@@ -953,36 +1260,133 @@ func trigger_screen_shake(amount: float = 6.0, duration: float = 0.22) -> void:
 		tween.tween_property(_stage_content, "position", orig_pos, duration / float(steps * 2))
 
 
-# ───────────────────────── 탐험 단계: 갈림길 선택 · 이동 · 목적지 상호작용 ─────────────────────────
+# ───────────────────────── 탐험 단계: 3×3 미니맵 방 선택 · 이동 · 10번 숨겨진 보스방 ─────────────────────────
 
-## 현재 단계의 갈림길(항상 3갈래, 마지막은 보스)을 생성하고 목적지 선택 지도를 표시한다.
-func _begin_map_select() -> void:
+## 3×3(9개 방, 중앙 5번 시작방) + 10번 숨겨진 보스방 데이터를 초기화합니다.
+func _init_exploration_grid() -> void:
+	_rooms.clear()
+	_current_room = START_ROOM_ID
+	_cleared_count = 1
+	_boss_unlocked = false
+	var rng := GameState.rng()
+
+	var monster_rooms := 0
+	for id in range(1, GRID_ROOM_COUNT + 1):
+		if id == START_ROOM_ID:
+			_rooms[id] = {"id": id, "type": "start", "state": RoomState.CLEARED}
+		else:
+			var rtype := _roll_dest_type(rng)
+			if rtype == "monster":
+				monster_rooms += 1
+			_rooms[id] = {"id": id, "type": rtype, "state": RoomState.HIDDEN}
+
+	# 전투 비중을 보장하기 위해 일반 방 중 최소 5개는 몬스터 방으로 유지한다.
+	var candidates: Array[int] = [1, 2, 3, 4, 6, 7, 8, 9]
+	while monster_rooms < 5 and not candidates.is_empty():
+		var pick: int = candidates.pop_at(rng.randi_range(0, candidates.size() - 1))
+		if str(_rooms[pick]["type"]) != "monster":
+			_rooms[pick]["type"] = "monster"
+			monster_rooms += 1
+
+	# 시작 방(5번)은 입장 시 이미 클리어된 방으로 인식 → 상하좌우 인접 방(2, 4, 6, 8) 개방
+	for nb in _adjacent_rooms(START_ROOM_ID):
+		_rooms[nb]["state"] = RoomState.REVEALED
+
+	# 10번 숨겨진 보스방 (9/9 클리어 시 외곽 상단에 해금)
+	_rooms[BOSS_ROOM_ID] = {"id": BOSS_ROOM_ID, "type": "boss", "state": RoomState.HIDDEN}
+
+
+## 3×3 그리드에서 지정 방 ID(1~9)의 상하좌우 인접 방 ID 목록을 반환합니다.
+func _adjacent_rooms(room_id: int) -> Array[int]:
+	var out: Array[int] = []
+	if room_id < 1 or room_id > GRID_ROOM_COUNT:
+		return out
+	var row: int = int((room_id - 1) / 3)
+	var col: int = (room_id - 1) % 3
+	if row > 0:
+		out.append((row - 1) * 3 + col + 1)
+	if row < 2:
+		out.append((row + 1) * 3 + col + 1)
+	if col > 0:
+		out.append(row * 3 + (col - 1) + 1)
+	if col < 2:
+		out.append(row * 3 + (col + 1) + 1)
+	return out
+
+
+## 미니맵 방 선택 대기 상태로 전환하고, 스테이지 상단 안내 및 미니맵 클릭을 활성화합니다.
+func _begin_room_select() -> void:
 	if _finished:
 		return
 	_phase = "map"
-	_dest_selected = -1
-	_dest_choices.clear()
-	if _current_stage >= MAX_STAGE:
-		_dest_choices.append("boss")
-	else:
-		var rng := GameState.rng()
-		for i in 3:
-			_dest_choices.append(_roll_dest_type(rng))
-		# 갈림길 3개 모두 비전투로만 채워지는 현상을 방지하기 위해 최소 1개는 몬스터를 보장한다.
-		if not _dest_choices.has("monster"):
-			_dest_choices[rng.randi_range(0, 2)] = "monster"
 	_minimap.set_retreat_disabled(false)
 	_set_controls_enabled(false)
-	_top_bar.set_round_text("제 %d 구역 · 갈림길" % _current_stage)
-	_top_bar.set_quest_text("구역: %d/%d · 목적지 선택" % [_current_stage, MAX_STAGE])
+	var boss_name: String = MonsterDb.stage_boss_name(GameState.expeditions_cleared_this_gen, GameState.is_boss_expedition)
+	if _boss_unlocked:
+		_top_bar.set_round_text("제 %d원정 · 숨겨진 보스방 해금!" % _expedition_cycle)
+		_top_bar.set_quest_text("탐사 9/9 완료 · 미니맵 상단 [☠ 보스: %s] 클릭" % boss_name)
+	else:
+		_top_bar.set_round_text("제 %d원정 · 탐험 중 (%d / 9)" % [_expedition_cycle, _cleared_count])
+		_top_bar.set_quest_text("현재 %d번 방 · 하단 미니맵에서 발견된 방을 클릭해 이동" % _current_room)
+
+	_minimap.refresh_grid(_rooms, _current_room, _boss_unlocked, _cleared_count, _expedition_cycle, _finished, true)
+	_show_explore_banner(
+		"☠ 9/9 탐사 완료! 숨겨진 보스방 [%s]이 열렸습니다!" % boss_name if _boss_unlocked
+		else "🗺 하단 3×3 미니맵에서 이동할 방(? 표시)을 선택하세요 (%d / 9)" % _cleared_count
+	)
+
 	for u in _party_units:
 		if is_instance_valid(u) and not u.is_dead:
 			_hero_panel.update_hero(u)
 			break
-	_build_map_overlay()
 
 
-## DEST_WEIGHTS 가중치(몬스터 70 / 이벤트 14 / 보물 10 / 상점 6)에 따라 갈림길 목적지 1개를 추첨한다.
+## 스테이지 상단에 짧은 탐험 안내 배너를 표시합니다 (기존 갈림길 풀스크린 오버레이 대체).
+func _show_explore_banner(msg: String) -> void:
+	if _explore_banner == null or not is_instance_valid(_explore_banner):
+		_explore_banner = Label.new()
+		_explore_banner.position = Vector2(24, 14)
+		_explore_banner.add_theme_font_size_override("font_size", 14)
+		_explore_banner.add_theme_color_override("font_color", Color("ffd77a"))
+		_explore_banner.add_theme_color_override("font_outline_color", Color(0, 0, 0, 0.9))
+		_explore_banner.add_theme_constant_override("outline_size", 4)
+		_stage_content.add_child(_explore_banner)
+	_explore_banner.text = msg
+	_explore_banner.visible = true
+
+
+## 9/9 전체 방 클리어 시 숨겨진 보스방 해금 연출(지진 + 붉은 균열 플래시)을 재생합니다.
+func _trigger_boss_unlock_fx() -> void:
+	trigger_screen_shake(10.0, 0.45)
+	_trigger_ink_hit_flash(0.32)
+	set_boss_phase2_atmosphere(true)
+	var flash := ColorRect.new()
+	flash.set_anchors_preset(PRESET_FULL_RECT)
+	flash.color = Color(0.75, 0.08, 0.08, 0.42)
+	flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_stage_panel.add_child(flash)
+	var tw := create_tween()
+	tw.tween_property(flash, "color:a", 0.0, 0.65).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+	tw.tween_callback(flash.queue_free)
+	UiKit.play_ui_sfx(self, "confirm")
+
+
+## 미니맵에서 발견된 방을 클릭했을 때 해당 방으로 이동을 시작합니다.
+func _on_room_selected(room_id: int) -> void:
+	if _phase != "map" or _finished or not _rooms.has(room_id):
+		return
+	if int(_rooms[room_id]["state"]) != RoomState.REVEALED:
+		return
+	UiKit.play_ui_sfx(self, "confirm")
+	_current_room = room_id
+	_current_stage = MAX_STAGE if room_id == BOSS_ROOM_ID else (1 if _cleared_count <= 4 else 2)
+	if _explore_banner != null and is_instance_valid(_explore_banner):
+		_explore_banner.visible = false
+	_minimap.refresh_grid(_rooms, _current_room, _boss_unlocked, _cleared_count, _expedition_cycle, _finished, false)
+	_start_walk(str(_rooms[room_id]["type"]))
+
+
+## DEST_WEIGHTS 가중치에 따라 일반 방 목적지 1개를 추첨한다.
 func _roll_dest_type(rng: RandomNumberGenerator) -> String:
 	var roll: int = rng.randi_range(1, 100)
 	var acc: int = 0
@@ -993,99 +1397,11 @@ func _roll_dest_type(rng: RandomNumberGenerator) -> String:
 	return "monster"
 
 
-## 지도 오버레이: 좌측 깃발(현재 위치)에서 3갈래 길이 뻗고 목적지는 선택 전까지 '?'로 가려진다.
-func _build_map_overlay() -> void:
-	if _map_overlay != null and is_instance_valid(_map_overlay):
-		_map_overlay.queue_free()
-	_map_overlay = Control.new()
-	_map_overlay.set_anchors_preset(PRESET_FULL_RECT)
-	_stage_content.add_child(_map_overlay)
-
-	var dim := ColorRect.new()
-	dim.set_anchors_preset(PRESET_FULL_RECT)
-	dim.color = Color(0.03, 0.02, 0.02, 0.88)
-	_map_overlay.add_child(dim)
-
-	var title := UiKit.label("갈림길 — 가고 싶은 길을 선택하세요 (%d / %d)" % [_current_stage, MAX_STAGE], 14, Color("c8a24a"))
-	title.position = Vector2(24, 14)
-	_map_overlay.add_child(title)
-
-	var flag_pos := Vector2(150, 205)
-	var flag := UiKit.label("⚑", 44, Color("ffd700"))
-	flag.position = flag_pos + Vector2(-20, -30)
-	_map_overlay.add_child(flag)
-
-	var n := _dest_choices.size()
-	var ys: Array = [205.0] if n == 1 else [70.0, 205.0, 340.0]
-	for i in n:
-		var node_pos := Vector2(560, ys[i])
-		var line := Line2D.new()
-		line.width = 3.0
-		line.default_color = Color("5c5142") if _dest_selected != -1 and _dest_selected != i else Color("c8a24a")
-		var mid := Vector2((flag_pos.x + node_pos.x) * 0.5, (flag_pos.y + node_pos.y) * 0.5 + (0 if n == 1 else (-20 if i == 0 else (20 if i == 2 else 0))))
-		for k in 13:
-			var s := float(k) / 12.0
-			line.add_point(flag_pos.lerp(mid, s).lerp(mid.lerp(node_pos - Vector2(55, 0), s), s))
-		_map_overlay.add_child(line)
-
-		var type: String = _dest_choices[i]
-		var revealed := (_dest_selected == i) or type == "boss"
-		var greyed := _dest_selected != -1 and _dest_selected != i
-		var accent_col := UiKit.RED if type == "boss" else UiKit.GOLD
-		var dest_title: String = MonsterDb.stage_boss_name(GameState.expeditions_cleared_this_gen, GameState.is_boss_expedition) if type == "boss" else str(DEST_NAME[type])
-		var btn_label := ("%s\n%s" % [DEST_GLYPH[type], dest_title]) if revealed else "?"
-		var btn := UiKit.gothic_button(btn_label, accent_col)
-		btn.custom_minimum_size = Vector2(124, 92)
-		btn.size = Vector2(124, 92)
-		btn.position = node_pos - Vector2(62, 46)
-		btn.add_theme_font_size_override("font_size", 20 if revealed else 30)
-		# 한 번 길을 선택하면 선택하지 않은 길은 회색 처리 및 클릭 비활성화(엿보기 방지)
-		btn.disabled = greyed
-		if greyed or _dest_selected != -1:
-			btn.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		btn.modulate = Color(1, 1, 1, 0.35) if greyed else Color.WHITE
-		btn.pressed.connect(_on_dest_selected.bind(i))
-		_map_overlay.add_child(btn)
-
-		# 선택한 ? 박스가 뒤집히며 열리는 애니메이션 + 깃발이 선택한 통로를 따라 이동한 뒤 자동 출발
-		if _dest_selected == i:
-			btn.pivot_offset = btn.size * 0.5
-			btn.scale = Vector2(0.08, 1.15)
-			btn.modulate = Color(1.45, 1.3, 0.85, 1.0)
-			var tw := create_tween()
-			tw.set_parallel(true)
-			tw.tween_property(btn, "scale", Vector2(1.1, 1.1), 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-			tw.tween_property(btn, "scale", Vector2.ONE, 0.14).set_delay(0.22)
-			tw.tween_property(btn, "modulate", Color.WHITE, 0.35)
-			tw.tween_property(flag, "position", node_pos + Vector2(-95, -30), 0.52).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN_OUT)
-			tw.chain().tween_callback(_on_depart_pressed)
-
-
-## 갈림길 선택: 별도 출발 버튼 없이 ? 박스를 클릭하면 즉시 다른 길이 잠기고 박스 오픈 애니메이션과 함께 자동 출발한다.
-func _on_dest_selected(index: int) -> void:
-	if _phase != "map" or _finished or _dest_selected != -1:
-		return
-	UiKit.play_ui_sfx(self, "confirm")
-	_dest_selected = index if _dest_choices[index] != "boss" else 0
-	_build_map_overlay()
-
-
-## 출발 확정: 지도를 닫고 선택한 목적지를 향해 이동을 시작한다.
-func _on_depart_pressed() -> void:
-	if _phase != "map" or _finished:
-		return
-	var idx := maxi(_dest_selected, 0)
-	_start_walk(_dest_choices[idx])
-
-
 ## 이동 연출: 대표 캐릭터(전열 선두)가 우측으로 이동하고 목적지 오브젝트가 점점 가까워진다.
 func _start_walk(type: String) -> void:
 	_phase = "walk"
 	_minimap.set_retreat_disabled(true)
-	if _map_overlay != null and is_instance_valid(_map_overlay):
-		_map_overlay.queue_free()
-		_map_overlay = null
-	_torchlight = maxi(5, _torchlight - 6)
+	_torchlight = maxi(5, _torchlight - 4)
 	_top_bar.update_torchlight(_torchlight)
 	var walk_title: String = MonsterDb.stage_boss_name(GameState.expeditions_cleared_this_gen, GameState.is_boss_expedition) if type == "boss" else str(DEST_NAME[type])
 	_add_log("%s 방향으로 통로를 따라 이동한다..." % walk_title)
@@ -1113,11 +1429,12 @@ func _start_walk(type: String) -> void:
 	_marker.approach(WALK_SEC)
 
 	var tw := create_tween().set_parallel(true)
-	for i in _party_units.size():
-		var u = _party_units[i]
-		if is_instance_valid(u):
-			var dx := 110.0 if i == 0 else 40.0
+	var alive_idx := 0
+	for u in _party_units:
+		if is_instance_valid(u) and not u.is_dead:
+			var dx := 110.0 if alive_idx == 0 else 40.0
 			tw.tween_property(u, "position:x", u.base_position.x + dx, WALK_SEC).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
+			alive_idx += 1
 	_start_walk_bob()
 	await tw.finished
 	if _finished:
@@ -1131,7 +1448,7 @@ func _arrive(type: String) -> void:
 	_stop_walk_bob()
 	var back := create_tween().set_parallel(true)
 	for u in _party_units:
-		if is_instance_valid(u):
+		if is_instance_valid(u) and not u.is_dead:
 			back.tween_property(u, "position", u.base_position, 0.3)
 	match type:
 		"monster", "boss":
@@ -1163,7 +1480,7 @@ func _start_walk_bob() -> void:
 	_stop_walk_bob()
 	for i in _party_units.size():
 		var u = _party_units[i]
-		if not is_instance_valid(u):
+		if not is_instance_valid(u) or u.is_dead:
 			continue
 		var step := 0.13 + 0.012 * i
 		var bt := create_tween().set_loops()
@@ -1179,7 +1496,7 @@ func _stop_walk_bob() -> void:
 			bt.kill()
 	_walk_bobs.clear()
 	for u in _party_units:
-		if is_instance_valid(u):
+		if is_instance_valid(u) and not u.is_dead:
 			u.position.y = u.base_position.y
 
 
@@ -1187,11 +1504,13 @@ func _stop_walk_bob() -> void:
 func _start_battle() -> void:
 	_phase = "battle"
 	_round = 0
+	_clear_pending_action()
+	_close_unit_info_popup()
 	if not _encounter_ready:
 		_monsters_data = _generate_stage_monsters(_current_stage)
 	_encounter_ready = false
 	if _bg_canvas != null:
-		var is_beastmen_boss := (_current_stage >= MAX_STAGE and not GameState.is_boss_expedition)
+		var is_beastmen_boss := (_current_room == BOSS_ROOM_ID and not GameState.is_boss_expedition)
 		_bg_canvas.set_boss_background(is_beastmen_boss)
 	_spawn_stage_monsters()
 	# 어둠 속 실루엣이 걷히며 적이 모습을 드러내는 느낌으로 서서히 나타난다
@@ -1298,7 +1617,9 @@ func _shop_buy(kind: String, cost: int, item_name: String) -> void:
 func _end(outcome: String) -> void:
 	if _finished or not _fsm.go(BattleState.FINISHED):
 		return
-	_minimap.refresh(_current_stage, _finished)
+	_clear_pending_action()
+	_close_unit_info_popup()
+	_minimap.refresh_grid(_rooms, _current_room, _boss_unlocked, _cleared_count, _expedition_cycle, _finished, false)
 	_minimap.set_retreat_disabled(true)
 	_set_controls_enabled(false)
 
