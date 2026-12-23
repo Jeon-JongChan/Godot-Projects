@@ -37,7 +37,8 @@ func set_quest_text(text: String) -> void:
 ## 상단 횃불 광원(Torchlight) 게이지와 원정 퀘스트 배너를 생성합니다.
 func build() -> Control:
 	var bar := PanelContainer.new()
-	bar.custom_minimum_size = Vector2(1280, 52)
+	bar.custom_minimum_size = Vector2(0, 52)
+	bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var sb := StyleBoxFlat.new()
 	sb.bg_color = Color("100e0c")
 	sb.border_color = Color("3a3124")

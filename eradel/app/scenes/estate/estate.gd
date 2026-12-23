@@ -682,7 +682,7 @@ func _show_homeless_warning_modal(excess: int) -> void:
 	v.add_child(UiKit.divider())
 
 	var cap: int = GameState.max_roster_capacity()
-	var body_txt := "현재 영지 용병(%d명)이 영웅숙소 최대 수용 인원(%d명)을 %d명 초과했습니다.\n\n" % [GameState.roster.size(), cap, excess]
+	var body_txt := "현재 영지 용병(%d명)이 영웅숙소 최대 수용 인원(%d명)을 %d명 초과했습니다.\n\n" % [GameState.alive_roster_count(), cap, excess]
 	body_txt += "• [인원 재편성]: 영웅숙소를 열어 용병을 해고하거나 로스터를 정리합니다.\n"
 	body_txt += "• [계속 진행]: 초과 인원 %d명만큼 무작위 용병에게 노숙 디버프가 부여됩니다.\n" % excess
 	body_txt += "  - 오한: 방어력(PROT) -10% 및 상태이상 저항 약화\n"
@@ -895,7 +895,8 @@ func _rebuild_roster_dock() -> void:
 	dh.add_child(btn_toggle)
 
 	if _roster_dock_expanded:
-		var dock_title := UiKit.label("영웅 로스터 (%d/%d명)" % [GameState.roster.size(), GameState.max_roster_capacity()], 12, UiKit.RED if GameState.homeless_excess_count() > 0 else UiKit.GOLD2)
+		var alive_list: Array[Mercenary] = GameState.alive_mercs()
+		var dock_title := UiKit.label("영웅 로스터 (%d/%d명)" % [alive_list.size(), GameState.max_roster_capacity()], 12, UiKit.RED if GameState.homeless_excess_count() > 0 else UiKit.GOLD2)
 		dock_title.size_flags_horizontal = SIZE_EXPAND_FILL
 		dh.add_child(dock_title)
 
@@ -910,7 +911,7 @@ func _rebuild_roster_dock() -> void:
 		r_list.add_theme_constant_override("separation", 5)
 		r_scroll.add_child(r_list)
 
-		for m in GameState.roster:
+		for m in alive_list:
 			var in_party := GameState.party.has(m)
 			var slot := UiKit.merc_card(m, {
 				"bg_color": Color("16120e"),

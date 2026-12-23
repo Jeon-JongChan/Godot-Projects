@@ -139,11 +139,13 @@ func _build_scene_layout() -> void:
 	var top_bar := _top_bar.build()
 	vbox.add_child(top_bar)
 
-	# 2. 중앙 2D 배틀 스테이지 (높이 410px)
+	# 2. 중앙 2D 배틀 스테이지 (높이 410px, 가로·세로 반응형 확장)
 	_stage_panel = Control.new()
-	_stage_panel.custom_minimum_size = Vector2(1280, 410)
+	_stage_panel.custom_minimum_size = Vector2(0, 410)
+	_stage_panel.size_flags_horizontal = SIZE_EXPAND_FILL
 	_stage_panel.size_flags_vertical = SIZE_EXPAND_FILL
 	_stage_panel.clip_contents = true
+	_stage_panel.resized.connect(_on_stage_resized)
 	vbox.add_child(_stage_panel)
 
 	# 화면 흔들림 시 전체 레이아웃에 영향을 주지 않도록 내부 컨테이너 분리
@@ -156,21 +158,22 @@ func _build_scene_layout() -> void:
 	_top_bar.set_atmosphere(_dungeon_atmosphere)
 	_top_bar.update_torchlight(_torchlight)
 
-	# 3. 하단 2단 고딕 다키스트 던전 컨트롤 패널 (높이 256px, 9-Slice 고딕 프레임)
+	# 3. 하단 2단 고딕 다키스트 던전 컨트롤 패널 (높이 256px, 1280px 뷰포트 수납 보장)
 	var bottom_panel := PanelContainer.new()
-	bottom_panel.custom_minimum_size = Vector2(1280, 256)
+	bottom_panel.custom_minimum_size = Vector2(0, 256)
+	bottom_panel.size_flags_horizontal = SIZE_EXPAND_FILL
 	bottom_panel.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOTHIC, 16, 10, 8))
 	vbox.add_child(bottom_panel)
 
 	var b_margin := MarginContainer.new()
-	b_margin.add_theme_constant_override("margin_left", 14)
-	b_margin.add_theme_constant_override("margin_right", 14)
-	b_margin.add_theme_constant_override("margin_top", 10)
-	b_margin.add_theme_constant_override("margin_bottom", 10)
+	b_margin.add_theme_constant_override("margin_left", 10)
+	b_margin.add_theme_constant_override("margin_right", 10)
+	b_margin.add_theme_constant_override("margin_top", 8)
+	b_margin.add_theme_constant_override("margin_bottom", 8)
 	bottom_panel.add_child(b_margin)
 
 	var bottom_hbox := HBoxContainer.new()
-	bottom_hbox.add_theme_constant_override("separation", 14)
+	bottom_hbox.add_theme_constant_override("separation", 10)
 	b_margin.add_child(bottom_hbox)
 
 	# 하단 좌측: 영웅 정보 박스 (초상화, 스킬 4슬롯, 6대 스탯 그리드, 장비 정보)
@@ -180,18 +183,44 @@ func _build_scene_layout() -> void:
 	_hero_panel.focus_pressed.connect(_on_focus_pressed)
 	bottom_hbox.add_child(_hero_panel.build())
 
-	# 하단 우측: 3×3 던전 미니맵 패널 (전투 기록 탭 제거됨)
+	# 하단 우측: 3×3 던전 미니맵 패널 + 스테이지 위 대형 고딕 탐사 지도 오버레이
 	_minimap.auto_turn_pressed.connect(_on_auto_turn_pressed)
 	_minimap.retreat_pressed.connect(func(): _end("retreat"))
 	_minimap.room_selected.connect(_on_room_selected)
 	var right_box := _minimap.build(MAX_STAGE, _log)
 	bottom_hbox.add_child(right_box)
+	_minimap.build_map_overlay(_stage_panel)
 
 
-## 3×3 (전열 3 · 중열 3 · 후열 3 = 9칸) 전투 필드 진형 좌표 상수 (석조 바닥 원근 배치)
+## 3×3 (전열 3 · 중열 3 · 후열 3 = 9칸) 전투 필드 진형 좌표 상수 (1280×410 기준; 실제 배치는 스테이지 중앙 오프셋 반영)
 const ALLY_GRID_COL_X: Array[float] = [440.0, 300.0, 160.0] # [FRONT=0, MID=1, BACK=2]
 const ENEMY_GRID_COL_X: Array[float] = [740.0, 880.0, 1020.0] # [적 전열=0, 적 중열=1, 적 후열=2]
 const GRID_SLOT_Y: Array[float] = [132.0, 178.0, 224.0] # 석조 바닥 상 / 중 / 하 3단
+
+
+## 현재 스테이지 실제 크기(_stage_panel.size)와 1280×410 기준 크기 차이에 따른 중앙 정렬 오프셋을 반환합니다.
+func _stage_center_offset() -> Vector2:
+	if _stage_panel == null or _stage_panel.size.x <= 0.0:
+		return Vector2.ZERO
+	return Vector2((_stage_panel.size.x - 1280.0) * 0.5, (_stage_panel.size.y - 410.0) * 0.5)
+
+
+## 창 크기·해상도·전체화면 전환 시 전장 유닛과 정보 팝업 좌표를 새 스테이지 중앙에 맞춰 재정렬합니다.
+func _on_stage_resized() -> void:
+	var offset: Vector2 = _stage_center_offset()
+	for u in _party_units:
+		if is_instance_valid(u) and u.has_meta("grid_origin"):
+			var origin: Vector2 = u.get_meta("grid_origin")
+			u.base_position = origin + offset
+			if _phase != "walk":
+				u.position = u.base_position
+	for m in _monster_units:
+		if is_instance_valid(m) and m.has_meta("grid_origin"):
+			var origin: Vector2 = m.get_meta("grid_origin")
+			m.base_position = origin + offset
+			m.position = m.base_position
+	if _info_popup != null and is_instance_valid(_info_popup) and _info_unit != null:
+		_info_popup.position = Vector2(maxf(20.0, _stage_panel.size.x - 330.0), 14.0) if _info_unit.is_ally else Vector2(20.0, 14.0)
 
 
 ## 다키스트 던전 특유의 어둡고 음산한 석조 회랑 및 원근 바닥을 그립니다.
@@ -217,10 +246,12 @@ func _spawn_units() -> void:
 		var unit = BattleUnitScene.new()
 		_stage_content.add_child(unit)
 
-		# 뒤쪽(상단)에서 앞쪽(하단)으로 미세 원근 오프셋을 주어 겹침 없이 바닥에 배치
+		# 뒤쪽(상단)에서 앞쪽(하단)으로 미세 원근 오프셋을 주어 겹침 없이 바닥에 배치 (해상도 변경 시 중앙 정렬 유지)
 		var slot_x: float = ALLY_GRID_COL_X[r_idx] + float(slot_idx - 1) * 14.0
 		var slot_y: float = GRID_SLOT_Y[slot_idx]
-		unit.position = Vector2(slot_x, slot_y)
+		var origin := Vector2(slot_x, slot_y)
+		unit.set_meta("grid_origin", origin)
+		unit.position = origin + _stage_center_offset()
 		unit.base_position = unit.position
 		unit.scale = Vector2(0.84, 0.84)
 		unit.z_index = slot_idx
@@ -280,7 +311,9 @@ func _spawn_single_monster_unit(mon: Dictionary, fallback_cell: Vector2i = Vecto
 		slot_y = GRID_SLOT_Y[clampi(cell.y, 0, 2)]
 		unit.z_index = clampi(cell.y, 0, 2)
 
-	unit.position = Vector2(slot_x, slot_y)
+	var origin := Vector2(slot_x, slot_y)
+	unit.set_meta("grid_origin", origin)
+	unit.position = origin + _stage_center_offset()
 	unit.base_position = unit.position
 	unit.scale = Vector2(0.84, 0.84)
 	unit.floating_text_pool = _ft_pool
@@ -353,8 +386,9 @@ func _show_unit_info_popup(unit) -> void:
 
 	_info_popup = UiKit.panel(Color(0.06, 0.05, 0.05, 0.95), UiKit.GOLD, 10)
 	_info_popup.custom_minimum_size = Vector2(300, 0)
-	# 클릭한 유닛을 가리지 않도록 아군은 우측 상단, 적은 좌측 상단에 배치
-	_info_popup.position = Vector2(950, 14) if unit.is_ally else Vector2(20, 14)
+	# 클릭한 유닛을 가리지 않도록 아군은 우측 상단, 적은 좌측 상단에 배치 (스테이지 너비에 반응)
+	var stage_w: float = _stage_panel.size.x if _stage_panel.size.x > 0.0 else 1280.0
+	_info_popup.position = Vector2(maxf(20.0, stage_w - 330.0), 14.0) if unit.is_ally else Vector2(20.0, 14.0)
 	_info_popup.z_index = 40
 	_stage_panel.add_child(_info_popup)
 
@@ -643,7 +677,15 @@ func _unhandled_input(event: InputEvent) -> void:
 	if _finished:
 		return
 	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode == KEY_M:
+			_minimap.toggle_overlay()
+			get_viewport().set_input_as_handled()
+			return
 		if event.keycode == KEY_ESCAPE:
+			if _minimap.is_overlay_visible():
+				_minimap.set_overlay_visible(false)
+				get_viewport().set_input_as_handled()
+				return
 			if _info_popup != null and is_instance_valid(_info_popup):
 				_close_unit_info_popup()
 				get_viewport().set_input_as_handled()
@@ -1270,15 +1312,19 @@ func _init_exploration_grid() -> void:
 	_boss_unlocked = false
 	var rng := GameState.rng()
 
+	var monster_titles: Array[String] = ["수인 정찰대", "정예 늑대 사냥꾼", "수인 매복", "철갑 곰 투사", "주술사 수비대", "균열 약탈단"]
 	var monster_rooms := 0
 	for id in range(1, GRID_ROOM_COUNT + 1):
 		if id == START_ROOM_ID:
-			_rooms[id] = {"id": id, "type": "start", "state": RoomState.CLEARED}
+			_rooms[id] = {"id": id, "type": "start", "state": RoomState.CLEARED, "title": "입구"}
 		else:
 			var rtype := _roll_dest_type(rng)
 			if rtype == "monster":
 				monster_rooms += 1
-			_rooms[id] = {"id": id, "type": rtype, "state": RoomState.HIDDEN}
+			var rtitle: String = monster_titles[id % monster_titles.size()] if rtype == "monster" else (
+				"수인 보물상자" if rtype == "treasure" else ("수인 제단" if rtype == "event" else "방랑 상인")
+			)
+			_rooms[id] = {"id": id, "type": rtype, "state": RoomState.HIDDEN, "title": rtitle}
 
 	# 전투 비중을 보장하기 위해 일반 방 중 최소 5개는 몬스터 방으로 유지한다.
 	var candidates: Array[int] = [1, 2, 3, 4, 6, 7, 8, 9]
@@ -1286,6 +1332,7 @@ func _init_exploration_grid() -> void:
 		var pick: int = candidates.pop_at(rng.randi_range(0, candidates.size() - 1))
 		if str(_rooms[pick]["type"]) != "monster":
 			_rooms[pick]["type"] = "monster"
+			_rooms[pick]["title"] = monster_titles[pick % monster_titles.size()]
 			monster_rooms += 1
 
 	# 시작 방(5번)은 입장 시 이미 클리어된 방으로 인식 → 상하좌우 인접 방(2, 4, 6, 8) 개방
@@ -1293,7 +1340,8 @@ func _init_exploration_grid() -> void:
 		_rooms[nb]["state"] = RoomState.REVEALED
 
 	# 10번 숨겨진 보스방 (9/9 클리어 시 외곽 상단에 해금)
-	_rooms[BOSS_ROOM_ID] = {"id": BOSS_ROOM_ID, "type": "boss", "state": RoomState.HIDDEN}
+	var boss_title: String = MonsterDb.stage_boss_name(GameState.expeditions_cleared_this_gen, GameState.is_boss_expedition)
+	_rooms[BOSS_ROOM_ID] = {"id": BOSS_ROOM_ID, "type": "boss", "state": RoomState.HIDDEN, "title": boss_title}
 
 
 ## 3×3 그리드에서 지정 방 ID(1~9)의 상하좌우 인접 방 ID 목록을 반환합니다.
@@ -1329,11 +1377,10 @@ func _begin_room_select() -> void:
 		_top_bar.set_round_text("제 %d원정 · 탐험 중 (%d / 9)" % [_expedition_cycle, _cleared_count])
 		_top_bar.set_quest_text("현재 %d번 방 · 하단 미니맵에서 발견된 방을 클릭해 이동" % _current_room)
 
-	_minimap.refresh_grid(_rooms, _current_room, _boss_unlocked, _cleared_count, _expedition_cycle, _finished, true)
-	_show_explore_banner(
-		"☠ 9/9 탐사 완료! 숨겨진 보스방 [%s]이 열렸습니다!" % boss_name if _boss_unlocked
-		else "🗺 하단 3×3 미니맵에서 이동할 방(? 표시)을 선택하세요 (%d / 9)" % _cleared_count
-	)
+	_minimap.refresh_grid(_rooms, _current_room, _boss_unlocked, _cleared_count, _expedition_cycle, _finished, true, boss_name)
+	_minimap.set_overlay_visible(true)
+	if _explore_banner != null and is_instance_valid(_explore_banner):
+		_explore_banner.visible = false
 
 	for u in _party_units:
 		if is_instance_valid(u) and not u.is_dead:
@@ -1382,6 +1429,7 @@ func _on_room_selected(room_id: int) -> void:
 	_current_stage = MAX_STAGE if room_id == BOSS_ROOM_ID else (1 if _cleared_count <= 4 else 2)
 	if _explore_banner != null and is_instance_valid(_explore_banner):
 		_explore_banner.visible = false
+	_minimap.set_overlay_visible(false)
 	_minimap.refresh_grid(_rooms, _current_room, _boss_unlocked, _cleared_count, _expedition_cycle, _finished, false)
 	_start_walk(str(_rooms[room_id]["type"]))
 
@@ -1504,6 +1552,7 @@ func _stop_walk_bob() -> void:
 func _start_battle() -> void:
 	_phase = "battle"
 	_round = 0
+	_minimap.set_overlay_visible(false)
 	_clear_pending_action()
 	_close_unit_info_popup()
 	if not _encounter_ready:

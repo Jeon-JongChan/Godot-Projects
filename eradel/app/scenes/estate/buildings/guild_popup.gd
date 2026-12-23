@@ -6,13 +6,14 @@ extends BaseBuildingPopup
 ## 우측 본문 영역(3단 고딕 스캐폴드)을 채운다. BaseBuildingPopup.populate 의 건물별 구현.
 func populate(vbox: VBoxContainer) -> void:
 	var cap: int = GameState.max_roster_capacity()
-	var ui := UiKit.three_column_modal(vbox, "영지 용병단 (%d / %d명)" % [GameState.roster.size(), cap], "RECRUITMENT")
+	var alive_list: Array[Mercenary] = GameState.alive_mercs()
+	var ui := UiKit.three_column_modal(vbox, "영지 용병단 (%d / %d명)" % [alive_list.size(), cap], "RECRUITMENT")
 	var rv: VBoxContainer = ui["left"]
 	var center_col: VBoxContainer = ui["center"]
 	var iv: VBoxContainer = ui["right"]
 
-	# 해고 기능은 영웅숙소로 이관되었으므로 좌측 로스터는 열람 전용으로 표시한다.
-	rv.add_child(UiKit.merc_roster_list(GameState.roster, {
+	# 해고 기능은 영웅숙소로 이관되었으므로 좌측 로스터는 생존 용병 열람 전용으로 표시한다.
+	rv.add_child(UiKit.merc_roster_list(alive_list, {
 		"empty_text": "현재 고용된 용병이 없습니다.\n우측에서 확률 모집으로 모험가를 영입하세요.",
 		"card_opts_fn": func(_m: Mercenary, _idx: int) -> Dictionary:
 			return {
@@ -65,7 +66,7 @@ func populate(vbox: VBoxContainer) -> void:
 	iv.add_child(UiKit.divider())
 	iv.add_child(UiKit.label("FACILITY BONUS:", 11, UiKit.GOLD))
 	iv.add_child(UiKit.label("• 용병모집소 Lv.%d: 신규 HP +%d · 턴당 %d명" % [guild_lv, bonus_hp, max_turn], 11, UiKit.GREEN))
-	iv.add_child(UiKit.label("• 영웅숙소 Lv.%d 최대 정원: %d / %d명" % [lodge_lv, GameState.roster.size(), cap], 11, UiKit.RED if GameState.roster.size() >= cap else UiKit.TEXT2))
+	iv.add_child(UiKit.label("• 영웅숙소 Lv.%d 최대 정원: %d / %d명" % [lodge_lv, alive_list.size(), cap], 11, UiKit.RED if alive_list.size() >= cap else UiKit.TEXT2))
 	if GameState.active_curses.has("curse_ashen_blood"):
 		iv.add_child(UiKit.label("• [잿빛 혈흔] 신규 모집 최대 HP -10%", 11, UiKit.RED.lightened(0.2)))
 

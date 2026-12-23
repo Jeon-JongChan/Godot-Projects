@@ -182,11 +182,11 @@ func apply_video() -> void:
 			DisplayServer.window_set_position(Vector2i.ZERO)
 
 	# 2. 렌더링 뷰포트 해상도 스케일 즉시 반영
-	# 기본 도화지 크기는 1280x720으로 고정하여 창 크기 변경 시에도 빈 공간이나 돋보기 현상 없이 꽉 차게 스케일링되도록 함
+	# 기준 해상도(1280x720)를 바탕으로 16:9·16:10·21:9 전체화면 및 창 리사이즈 시 레터박스 없이 반응형으로 확장한다.
 	if root_win != null:
 		root_win.content_scale_size = Vector2i(1280, 720)
 		root_win.content_scale_mode = Window.CONTENT_SCALE_MODE_CANVAS_ITEMS
-		root_win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_KEEP
+		root_win.content_scale_aspect = Window.CONTENT_SCALE_ASPECT_EXPAND
 
 	# 3. 프레임 제한 설정
 	Engine.max_fps = max_fps

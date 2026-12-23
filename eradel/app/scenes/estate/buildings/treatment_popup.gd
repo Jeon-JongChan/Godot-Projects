@@ -99,18 +99,20 @@ func populate(vbox: VBoxContainer) -> void:
 	pv_box.add_child(btn_pray)
 	care_row.add_child(pray_box)
 
-	# 2-B) 과충전 / 도핑 (100G — 5명 선택 중 랜덤 1명에게 ±10% 일회성 버프)
+	# 2-B) 과충전 / 도핑 (100G, 턴당 1회 제한 — 5명 선택 중 랜덤 1명에게 ±10% 일회성 버프)
 	var dope_box := UiKit.panel(UiKit.BG3, UiKit.GOLD, 6)
 	dope_box.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var dv_box := VBoxContainer.new()
 	dv_box.add_theme_constant_override("separation", 4)
 	dope_box.add_child(dv_box)
 	dv_box.add_child(UiKit.title("과충전 / 도핑", 12, UiKit.GOLD.lightened(0.15)))
-	var dope_desc := UiKit.label("용병 5명 선택 → 랜덤 1명에게\n공/방/속/체 중 1개 ±10% (다음 원정 한정)", 10, UiKit.TEXT2)
+	var dope_desc := UiKit.label("용병 5명 선택 → 랜덤 1명에게\n공/방/속/체 중 1개 ±10% (다음 원정 한정 · 턴당 1회)", 10, UiKit.TEXT2)
 	dope_desc.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	dv_box.add_child(dope_desc)
-	var can_dope := GameState.can_afford(GameState.OVERCHARGE_DOPING_COST) and alive_list.size() >= GameState.OVERCHARGE_PICK_COUNT
-	var btn_dope := UiKit.button("5명 선택 (%dG)" % GameState.OVERCHARGE_DOPING_COST, UiKit.GOLD)
+	var doping_done := GameState.treatment_doping_used
+	var can_dope := (not doping_done) and GameState.can_afford(GameState.OVERCHARGE_DOPING_COST) and alive_list.size() >= GameState.OVERCHARGE_PICK_COUNT
+	var dope_btn_text := "금일 집행 완료 (턴당 1회)" if doping_done else ("5명 선택 (%dG)" % GameState.OVERCHARGE_DOPING_COST)
+	var btn_dope := UiKit.button(dope_btn_text, UiKit.BORDER if doping_done else UiKit.GOLD)
 	btn_dope.disabled = not can_dope
 	btn_dope.pressed.connect(func(): _open_doping_picker(vbox, alive_list))
 	dv_box.add_child(btn_dope)

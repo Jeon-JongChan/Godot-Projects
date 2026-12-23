@@ -208,9 +208,10 @@ var death_log: Array[Dictionary] = []
 var recruits_used_this_turn: int = 0
 ## 정원 초과 상태로 영지에 복귀했을 때 처리 대기 중인 노숙 초과 인원 수
 var pending_homeless_count: int = 0
-## 치료소 당일 회복실 / 처치실 사용 슬롯 수 (일일 정산 시 리셋)
+## 치료소 당일 회복실 / 처치실 사용 슬롯 수 및 과충전·도핑 사용 여부 (일일 정산 시 리셋)
 var treatment_recovery_used: int = 0
 var treatment_cure_used: int = 0
+var treatment_doping_used: bool = false
 
 ## 치료소 의식 비용 및 수치 상수
 const CATHEDRAL_PRAYER_COST: int = 600
@@ -286,6 +287,7 @@ func new_game(difficulty: String = "normal") -> void:
 	pending_homeless_count = 0
 	treatment_recovery_used = 0
 	treatment_cure_used = 0
+	treatment_doping_used = false
 	buildings = BuildingDb.default_levels()
 	last_result = {}
 	# 시작 용병 3명 지급
@@ -421,9 +423,23 @@ func max_roster_capacity() -> int:
 	return LODGE_BASE_CAPACITY + maxi(0, building_level("영웅숙소") - 1) * LODGE_CAPACITY_PER_LEVEL
 
 
+## 현재 로스터 중 생존(READY/ON_EXPEDITION 등, 사망·실종 제외) 용병 목록을 반환한다.
+func alive_mercs() -> Array[Mercenary]:
+	var out: Array[Mercenary] = []
+	for m in roster:
+		if m != null and m.is_alive():
+			out.append(m)
+	return out
+
+
+## 현재 로스터의 생존 용병 수(숙소 정원·모집 제한 단일 진실 공급원)를 반환한다.
+func alive_roster_count() -> int:
+	return alive_mercs().size()
+
+
 ## 현재 영웅숙소 최대 정원을 초과한 노숙 인원 수를 반환한다.
 func homeless_excess_count() -> int:
-	return maxi(0, roster.size() - max_roster_capacity())
+	return maxi(0, alive_roster_count() - max_roster_capacity())
 
 
 ## 용병모집소 현재 레벨에 따른 턴당 최대 모집 가능 인원을 반환한다 (기본 5명, 레벨당 +2명).
@@ -546,7 +562,7 @@ func ready_merc_count() -> int:
 
 ## 전멸 소프트락 방지용 비상 구제 '하루 휴식' 실행 가능 여부를 판정한다.
 func can_rest_estate_day() -> bool:
-	return ready_merc_count() == 0 and (gold < recruit_roll_cost(1) or remaining_recruits_this_turn() <= 0 or roster.size() >= max_roster_capacity())
+	return ready_merc_count() == 0 and (gold < recruit_roll_cost(1) or remaining_recruits_this_turn() <= 0 or alive_roster_count() >= max_roster_capacity())
 
 
 # ── 용병 모집 ──
@@ -565,9 +581,10 @@ func can_recruit_random(count: int = 1) -> Dictionary:
 	if count <= 0:
 		return {"ok": false, "reason": "잘못된 모집 인원입니다."}
 	var cap: int = max_roster_capacity()
-	if roster.size() >= cap:
-		return {"ok": false, "reason": "영웅숙소 정원 초과 (%d/%d명)" % [roster.size(), cap]}
-	var free_slots: int = cap - roster.size()
+	var cur_count: int = alive_roster_count()
+	if cur_count >= cap:
+		return {"ok": false, "reason": "영웅숙소 정원 초과 (%d/%d명)" % [cur_count, cap]}
+	var free_slots: int = cap - cur_count
 	if free_slots < count:
 		return {"ok": false, "reason": "숙소 잔여 정원 부족 (잔여 %d칸 / 필요 %d칸)" % [free_slots, count]}
 	var rem_limit: int = remaining_recruits_this_turn()
@@ -609,7 +626,7 @@ func recruit_random(count: int = 1) -> Array[Mercenary]:
 
 ## 지정 등급의 신규 용병을 고용하고 모집소 레벨 체력 보너스 및 잿빛 혈흔 저주를 반영한다 (구 씬 호환용).
 func recruit(grade: String) -> Mercenary:
-	if roster.size() >= max_roster_capacity():
+	if alive_roster_count() >= max_roster_capacity():
 		return null
 	var cost: int = recruit_cost(grade)
 	if action_points <= 0:
@@ -834,11 +851,12 @@ func use_cathedral_prayer() -> bool:
 	return true
 
 
-## 과충전 / 도핑 (100G): 선택한 5명 중 랜덤 1명에게 공/방/속/체 중 1개 ±10% 일회성 버프를 부여한다.
+## 과충전 / 도핑 (100G, 턴당 1회 제한): 선택한 5명 중 랜덤 1명에게 공/방/속/체 중 1개 ±10% 일회성 버프를 부여한다.
 func use_overcharge_doping(selected: Array[Mercenary]) -> Dictionary:
-	if selected.size() != OVERCHARGE_PICK_COUNT or not can_afford(OVERCHARGE_DOPING_COST):
+	if treatment_doping_used or selected.size() != OVERCHARGE_PICK_COUNT or not can_afford(OVERCHARGE_DOPING_COST):
 		return {"ok": false}
 	gold -= OVERCHARGE_DOPING_COST
+	treatment_doping_used = true
 	var target: Mercenary = selected[_rng.randi_range(0, selected.size() - 1)]
 	var stats: Array[String] = ["atk", "prot", "spd", "hp"]
 	var chosen_stat: String = stats[_rng.randi_range(0, stats.size() - 1)]
@@ -1115,10 +1133,11 @@ func finalize_expedition(outcome: String, base_gold: int) -> void:
 		dead = party.duplicate()
 		survivors.clear()
 
-	# 사망 처리
+	# 사망 처리 (로스터에서 제거하여 정원 점유 및 UI 유령 노출 방지; last_result["dead"] 참조로 유품 생성 유지)
 	var permanent_gain := 0
 	for m in dead:
 		m.status = Mercenary.Status.DEAD
+		roster.erase(m)
 		permanent_gain += m.permanent_stress_value()
 		death_log.append({"name": m.merc_name, "job": m.job, "level": m.level, "day": day})
 	for m in missing:
@@ -1504,6 +1523,7 @@ func begin_succession(custom_rng: RandomNumberGenerator = null) -> bool:
 	pending_homeless_count = 0
 	treatment_recovery_used = 0
 	treatment_cure_used = 0
+	treatment_doping_used = false
 	soul_relics.clear()
 	last_result = {}
 
@@ -1671,6 +1691,7 @@ func _run_daily_settlement(r: Dictionary, is_rest: bool) -> void:
 	recruits_used_this_turn = 0
 	treatment_recovery_used = 0
 	treatment_cure_used = 0
+	treatment_doping_used = false
 	pending_homeless_count = homeless_excess_count()
 	for m in roster:
 		if m.status == Mercenary.Status.MISSING:
@@ -1788,6 +1809,7 @@ func to_dict() -> Dictionary:
 		"recruits_used_this_turn": recruits_used_this_turn,
 		"treatment_recovery_used": treatment_recovery_used,
 		"treatment_cure_used": treatment_cure_used,
+		"treatment_doping_used": treatment_doping_used,
 		"roster": roster_data,
 		"party_indices": party_indices,
 	}
@@ -1883,6 +1905,7 @@ func from_dict(data: Dictionary) -> void:
 	recruits_used_this_turn = maxi(0, int(data.get("recruits_used_this_turn", 0)))
 	treatment_recovery_used = maxi(0, int(data.get("treatment_recovery_used", 0)))
 	treatment_cure_used = maxi(0, int(data.get("treatment_cure_used", 0)))
+	treatment_doping_used = bool(data.get("treatment_doping_used", false))
 	var r_data: Array = data.get("roster", [])
 	for m_dict in r_data:
 		if m_dict is Dictionary:
@@ -1895,6 +1918,19 @@ func from_dict(data: Dictionary) -> void:
 		var i := int(idx)
 		if i >= 0 and i < roster.size():
 			party.append(roster[i])
+
+	# 구 세이브 호환: 로스터·파티에 잔류한 사망(DEAD) 용병을 정리해 정원 점유 및 UI 유령 노출을 제거한다.
+	var cleaned_roster: Array[Mercenary] = []
+	for m in roster:
+		if m.status != Mercenary.Status.DEAD:
+			cleaned_roster.append(m)
+	roster = cleaned_roster
+	var cleaned_party: Array[Mercenary] = []
+	for pm in party:
+		if pm.status != Mercenary.Status.DEAD and roster.has(pm):
+			cleaned_party.append(pm)
+	party = cleaned_party
+	pending_homeless_count = homeless_excess_count()
 
 	last_result = {}
 	_suppress_signals = false

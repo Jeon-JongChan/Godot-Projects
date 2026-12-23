@@ -13,7 +13,7 @@ func populate(vbox: VBoxContainer) -> void:
 		{"name": "황실 금화", "val": "%d G" % GameState.gold, "icon": "🪙", "col": UiKit.GOLD},
 		{"name": "비전 마나석", "val": "%d 개" % GameState.manastone, "icon": "💎", "col": UiKit.BLUE},
 		{"name": "제련 철광석", "val": "%d 개" % GameState.iron_ore, "icon": "⛏️", "col": Color("a0b2c6")},
-		{"name": "고용 용병단", "val": "%d 명" % GameState.roster.size(), "icon": "🛡️", "col": UiKit.WHITE},
+		{"name": "고용 용병단", "val": "%d 명" % GameState.alive_roster_count(), "icon": "🛡️", "col": UiKit.WHITE},
 	]
 
 	for ad in assets_data:

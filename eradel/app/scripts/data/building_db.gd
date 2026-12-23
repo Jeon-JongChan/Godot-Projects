@@ -7,11 +7,11 @@ extends RefCounted
 
 const DEFS: Array[Dictionary] = [
 	{"id": "mercenary_outpost", "name": "용병모집소", "icon": "📜", "rect": Rect2(75, 210, 220, 168),
-		"tag": "모험가 길드 · 용병 영입", "effect_desc": "레벨당 신규 모집 용병의 최대 체력 +5 보너스", "type": "guild"},
+		"tag": "모험가 길드 · 용병 영입", "effect_desc": "레벨당 턴당 모집 가능 인원 +2 (기본 5명) 및 신규 용병 최대 체력 +5", "type": "guild"},
 	{"id": "hero_lodge", "name": "영웅숙소", "icon": "🛏️", "rect": Rect2(345, 95, 225, 168),
-		"tag": "용병 숙소 · 원정대 편성", "effect_desc": "레벨당 원정 귀환 시 일일 스트레스 자연 감소 +1", "type": "lodge"},
+		"tag": "용병 숙소 · 원정대 편성", "effect_desc": "레벨당 최대 용병 수용 정원 +4 (기본 8명) 및 원정 귀환 시 일일 스트레스 자연 감소 +1", "type": "lodge"},
 	{"id": "sanatorium", "name": "치료소", "icon": "⚕️", "rect": Rect2(345, 370, 225, 168),
-		"tag": "성당 진료소 · 부상 및 스트레스 치유", "effect_desc": "레벨업 시 부상/패널티 치료 성공률 상승 (최대 90%)", "type": "treatment"},
+		"tag": "성당 진료소 · 부상 및 스트레스 치유", "effect_desc": "레벨당 회복실·처치실 동시 수용 침대 +1 (초기 1 → 최대 5슬롯)", "type": "treatment"},
 	{"id": "general_store", "name": "잡화점", "icon": "⚖️", "rect": Rect2(605, 235, 210, 158),
 		"tag": "만물상 · 원정 보급품 상점", "effect_desc": "레벨당 모든 보급 물자 구매 가격 10% 할인", "type": "store"},
 	{"id": "manor", "name": "영주저택", "icon": "🏰", "rect": Rect2(840, 72, 320, 182),

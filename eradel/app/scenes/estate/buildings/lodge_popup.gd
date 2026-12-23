@@ -14,8 +14,9 @@ func select_tab(tab_id: String) -> void:
 ## 우측 본문 영역(3단 고딕 스캐폴드)을 채운다. BaseBuildingPopup.populate 의 건물별 구현.
 func populate(vbox: VBoxContainer) -> void:
 	var cap: int = GameState.max_roster_capacity()
-	var over_cap: bool = GameState.roster.size() > cap
-	var right_title: String = "영웅 로스터 (%d / %d명)" % [GameState.roster.size(), cap]
+	var alive_count: int = GameState.alive_roster_count()
+	var over_cap: bool = alive_count > cap
+	var right_title: String = "영웅 로스터 (%d / %d명)" % [alive_count, cap]
 	var ui := UiKit.three_column_modal(vbox, "원정 파티 (%d / %d)" % [GameState.party.size(), GameState.MAX_PARTY], right_title, {"right_separation": 8})
 	var pv: VBoxContainer = ui["left"]
 	var center_col: VBoxContainer = ui["center"]
@@ -49,7 +50,7 @@ func populate(vbox: VBoxContainer) -> void:
 	var feast_cmd: EstateCommand = EstateCommand.catalog("lodge")[0]
 	var fv := UiKit.modal_summary_card(center_col, "🍲 숙소 수용 및 안식", {"separation": 6})
 	var lodge_lv: int = GameState.building_level("영웅숙소")
-	var cap_txt := "• 영웅숙소 Lv.%d 최대 수용: %d명 (현재 %d명)" % [lodge_lv, cap, GameState.roster.size()]
+	var cap_txt := "• 영웅숙소 Lv.%d 최대 수용: %d명 (현재 %d명)" % [lodge_lv, cap, alive_count]
 	if over_cap:
 		cap_txt += " ⚠ 정원 초과 +%d명!" % GameState.homeless_excess_count()
 	fv.add_child(UiKit.label(cap_txt, 11, UiKit.RED if over_cap else UiKit.GOLD2))
@@ -58,7 +59,7 @@ func populate(vbox: VBoxContainer) -> void:
 
 	var btn_feast := UiKit.gothic_button("🍲 숙소 특식 배급 및 전원 완치", UiKit.GREEN)
 	btn_feast.custom_minimum_size = Vector2(0, 36)
-	btn_feast.disabled = not feast_cmd.can_execute() or GameState.roster.is_empty()
+	btn_feast.disabled = not feast_cmd.can_execute() or alive_count == 0
 	btn_feast.pressed.connect(func(): run_command(feast_cmd))
 	fv.add_child(btn_feast)
 

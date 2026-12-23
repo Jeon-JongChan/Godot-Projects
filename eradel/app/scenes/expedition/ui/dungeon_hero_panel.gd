@@ -42,8 +42,10 @@ func set_selected_skill(index: int) -> void:
 ## (영웅 초상화, 4대 스킬 아이콘 슬롯, 6대 스탯 그리드, 무기/방어구 강화 정보)
 func build() -> Control:
 	var p := PanelContainer.new()
-	p.custom_minimum_size = Vector2(740, 234)
-	p.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOTHIC, 16, 12, 10))
+	p.custom_minimum_size = Vector2(660, 234)
+	p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	p.size_flags_stretch_ratio = 1.35
+	p.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOTHIC, 16, 10, 8))
 
 	var margin := MarginContainer.new()
 	margin.add_theme_constant_override("margin_left", 4)
@@ -58,12 +60,12 @@ func build() -> Control:
 
 	# 상단 행: [영웅 초상화] + [이름/직업 & HP/스트레스 바] + [4대 스킬 아이콘 버튼 슬롯]
 	var top_row := HBoxContainer.new()
-	top_row.add_theme_constant_override("separation", 14)
+	top_row.add_theme_constant_override("separation", 8)
 	main_vbox.add_child(top_row)
 
 	# 1. 영웅 사각 초상화 (9-Slice 황금 고딕 프레임 + 실제 도트 초상화 텍스처)
 	_hero_portrait_rect = PanelContainer.new()
-	_hero_portrait_rect.custom_minimum_size = Vector2(68, 72)
+	_hero_portrait_rect.custom_minimum_size = Vector2(62, 66)
 	_hero_portrait_rect.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOLD, 12, 4, 4))
 	top_row.add_child(_hero_portrait_rect)
 
@@ -87,7 +89,7 @@ func build() -> Control:
 
 	# 2. 이름, 직업, 체력 및 스트레스 게이지
 	var info_vbox := VBoxContainer.new()
-	info_vbox.custom_minimum_size = Vector2(210, 0)
+	info_vbox.custom_minimum_size = Vector2(174, 0)
 	info_vbox.add_theme_constant_override("separation", 2)
 	top_row.add_child(info_vbox)
 
@@ -115,7 +117,7 @@ func build() -> Control:
 	hp_h.add_child(hp_ico)
 
 	_hero_hp_bar = ProgressBar.new()
-	_hero_hp_bar.custom_minimum_size = Vector2(90, 8)
+	_hero_hp_bar.custom_minimum_size = Vector2(76, 8)
 	_hero_hp_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_hero_hp_bar.show_percentage = false
 	var hp_fill := StyleBoxFlat.new()
@@ -141,7 +143,7 @@ func build() -> Control:
 	stress_h.add_child(str_ico)
 
 	_hero_stress_bar = ProgressBar.new()
-	_hero_stress_bar.custom_minimum_size = Vector2(90, 8)
+	_hero_stress_bar.custom_minimum_size = Vector2(76, 8)
 	_hero_stress_bar.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_hero_stress_bar.show_percentage = false
 	_hero_stress_bar.max_value = 100
@@ -156,24 +158,24 @@ func build() -> Control:
 	_hero_stress_label.add_theme_color_override("font_color", Color("e0dcd0"))
 	stress_h.add_child(_hero_stress_label)
 
-	# 3. 4대 스킬 아이콘 슬롯 (일반 공격, 강타, 방어 태세, 집중)
+	# 3. 4대 스킬 아이콘 슬롯 (공격, 강타, 방어, 집중)
 	var skills_box := HBoxContainer.new()
-	skills_box.add_theme_constant_override("separation", 6)
+	skills_box.add_theme_constant_override("separation", 5)
 	skills_box.alignment = BoxContainer.ALIGNMENT_CENTER
 	top_row.add_child(skills_box)
 
 	_skill_buttons.clear()
 	var skill_defs := [
-		{"name": "일반 공격", "icon": "res://assets/sprites/ui/skill_attack.png", "desc": "기본 물리 타격 (1.0배 피해, 대상 선택)", "color": Color("c79c38"), "fn": func(): attack_pressed.emit()},
-		{"name": "강타", "icon": "res://assets/sprites/ui/skill_heavy.png", "desc": "치명타 일격 (1.4배 피해, 대상 선택)", "color": Color("b33939"), "fn": func(): skill_pressed.emit()},
-		{"name": "방어 태세", "icon": "res://assets/sprites/ui/skill_guard.png", "desc": "2라운드 방어 +25% & 스트레스 10 진정", "color": Color("4a78a6"), "fn": func(): defend_pressed.emit()},
-		{"name": "집중", "icon": "res://assets/sprites/ui/skill_focus.png", "desc": "체력 12 회복 & 2라운드 공격 +20% / 치명 +15%", "color": Color("3b9963"), "fn": func(): focus_pressed.emit()},
+		{"name": "공격", "icon": "res://assets/sprites/ui/skill_attack.png", "desc": "일반 공격 — 기본 물리 타격 (1.0배 피해, 대상 선택)", "color": Color("c79c38"), "fn": func(): attack_pressed.emit()},
+		{"name": "강타", "icon": "res://assets/sprites/ui/skill_heavy.png", "desc": "강타 — 치명타 일격 (1.4배 피해, 대상 선택)", "color": Color("b33939"), "fn": func(): skill_pressed.emit()},
+		{"name": "방어", "icon": "res://assets/sprites/ui/skill_guard.png", "desc": "방어 태세 — 2라운드 방어 +25% & 스트레스 10 진정", "color": Color("4a78a6"), "fn": func(): defend_pressed.emit()},
+		{"name": "집중", "icon": "res://assets/sprites/ui/skill_focus.png", "desc": "집중 — 체력 12 회복 & 2라운드 공격 +20% / 치명 +15%", "color": Color("3b9963"), "fn": func(): focus_pressed.emit()},
 	]
 
 	for i in skill_defs.size():
 		var def = skill_defs[i]
 		var btn := Button.new()
-		btn.custom_minimum_size = Vector2(114, 64)
+		btn.custom_minimum_size = Vector2(94, 58)
 		btn.text = "%s [%d]" % [def["name"], i + 1]
 		if ResourceLoader.exists(def["icon"]):
 			btn.icon = load(def["icon"])
@@ -181,7 +183,7 @@ func build() -> Control:
 			btn.icon_alignment = HORIZONTAL_ALIGNMENT_LEFT
 			btn.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		btn.tooltip_text = def["desc"]
-		btn.add_theme_font_size_override("font_size", 12)
+		btn.add_theme_font_size_override("font_size", 11)
 		btn.add_theme_color_override("font_color", UiKit.TEXT)
 		btn.add_theme_color_override("font_hover_color", UiKit.WHITE)
 		btn.add_theme_stylebox_override("normal", UiKit.style_texture(UiKit.UI_BTN_NORMAL, 12, 8, 6))

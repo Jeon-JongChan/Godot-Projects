@@ -174,7 +174,7 @@ func _create_building_node(def: Dictionary) -> Control:
 func _bubble_text(def: Dictionary) -> String:
 	match def.type:
 		"guild":
-			return "📜 용병 모집 (%d명)" % GameState.roster.size()
+			return "📜 용병 모집 (%d명)" % GameState.alive_roster_count()
 		"lodge":
 			return "🛏️ 원정대 (%d/%d)" % [GameState.party.size(), GameState.MAX_PARTY]
 		"treatment":
