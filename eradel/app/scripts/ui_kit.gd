@@ -41,6 +41,15 @@ static var _ui_sfx_cache: Dictionary = {}
 static var _is_transitioning: bool = false
 
 
+## 앱/테스트 종료 시 정적 스타일·텍스처·셰이더·오디오 캐시를 해제해 RID/Resource 누수를 방지한다.
+static func clear_caches() -> void:
+	_style_cache.clear()
+	_pixelfx_tex_cache.clear()
+	_pixelfx_meta_cache.clear()
+	_atmosphere_shader = null
+	_ui_sfx_cache.clear()
+
+
 ## 공통 고딕 StyleBoxFlat 을 캐시에서 재사용하며, 테두리가 있는 위젯에는 입체감 있는 드롭 섀도우를 부여한다.
 static func style(bg: Color, border: Color = BORDER, radius: int = 8, border_w: int = 1, pad_h: int = 12, pad_v: int = 8) -> StyleBoxFlat:
 	var key := [bg, border, radius, border_w, pad_h, pad_v]

@@ -114,6 +114,13 @@ func _ready() -> void:
 	_begin_room_select()
 
 
+## 씬 이탈/종료 시 활성 이동 트윈·마커·정보 팝업을 정리해 Tween/노드 누수를 방지한다.
+func _exit_tree() -> void:
+	_stop_walk_bob()
+	_clear_marker(0.0)
+	_close_unit_info_popup()
+
+
 ## [유한 상태 기계 & 오브젝트 풀] 전투 상태 전이 표와 데미지 텍스트/효과음 풀을 초기화합니다.
 func _setup_fsm_and_pools() -> void:
 	_fsm.add(BattleState.ROUND_START, func(): _is_busy = false, Callable(), [BattleState.ROUND_START, BattleState.ALLY_TURN, BattleState.MONSTER_TURN, BattleState.FINISHED])

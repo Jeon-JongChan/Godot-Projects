@@ -232,6 +232,12 @@ func _ready() -> void:
 	_rng.randomize()
 
 
+## 게임 종료 시 정적 리소스 캐시를 해제해 RID/Resource 누수 경고를 방지한다.
+func _exit_tree() -> void:
+	BattleUnit.clear_caches()
+	UiKit.clear_caches()
+
+
 ## 원정 축복 버프의 기본 4-키 딕셔너리를 생성해 빈 딕셔너리 접근 오류를 방지한다.
 static func _default_exploit_buff() -> Dictionary:
 	return {

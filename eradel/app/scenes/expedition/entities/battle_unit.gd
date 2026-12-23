@@ -13,6 +13,15 @@ static var _sfx_crit_stream: AudioStream = null
 static var _sprite_tex_cache: Dictionary = {}
 static var _vfx_sheet_cache: Dictionary = {}
 static var _grayscale_mat: ShaderMaterial = null
+
+
+## 앱/테스트 종료 시 정적 텍스처·셰이더·오디오 캐시를 해제해 RID/Resource 누수를 방지한다.
+static func clear_caches() -> void:
+	_sfx_normal_stream = null
+	_sfx_crit_stream = null
+	_sprite_tex_cache.clear()
+	_vfx_sheet_cache.clear()
+	_grayscale_mat = null
 var floating_text_pool: ObjectPool = null
 var sfx_pool: ObjectPool = null
 var _anim_sprite: Sprite2D = null
