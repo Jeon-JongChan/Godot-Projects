@@ -1,7 +1,7 @@
 # Antigravity & Codex Game Development Environment (Godot Projects)
 
 본 프로젝트(`Godot-Projects`)는 **Antigravity**와 **Codex** 겸용 Godot 게임 개발 스튜디오 환경으로 구성되어 있습니다.
-기본 프롬프트 비대화를 막기 위해 `.agent/skills/`(`.agents/skills/` 정션 연동)에는 `nmsg` 3종 코어 메타 스킬만 유지하고, 실제 게임 개발 스킬 114종은 `.tools/skills/<stage>/`에 격리·인덱싱되어 있습니다.
+기본 프롬프트 비대화를 막기 위해 `.agents/skills/`(`.gemini/skills/` 정션 연동)에는 `nmsg` 3종 코어 메타 스킬만 유지하고, 실제 게임 개발 스킬 114종은 `.tools/skills/<stage>/`에 격리·인덱싱되어 있습니다.
 
 ---
 
@@ -9,11 +9,11 @@
 
 ```mermaid
 graph TD
-    A[Antigravity / Codex] --> B[.agent/skills & .agents/skills<br/>nmsg 3종 코어]
+    A[Antigravity / Codex / Gemini] --> B[.agents/skills & .gemini/skills<br/>nmsg 3종 코어]
     B --> S[.tools/skills/<stage>/INDEX.md<br/>격리 스킬 114종]
     B --> D[.tools/design/ & .tools/nmsg-state.md]
-    A --> C[.agent/agents]
-    A --> R[.agent/rules]
+    A --> C[.agents/agents]
+    A --> R[.agents/rules]
     A --> K[.tools/engine-reference/godot]
 
     S --> E[Awesome Gamedev Godot 16종 + 보완 14종]
@@ -23,7 +23,7 @@ graph TD
 ```
 
 ### 1) `nmsg` 메타 스킬 코어 (3종)
-경로: `.agent/skills/{nmsg-skills, nmsg-step, nmsg-loop}/`
+경로: `.agents/skills/{nmsg-skills, nmsg-step, nmsg-loop}/`
 - `nmsg-skills`: `.tools/skills/` 스캔·보안 검증·분류·인덱싱
 - `nmsg-step`: 상태 점검(`.tools/nmsg-state.md`) 및 1~8단계(`setup`~`ship`) 플레이북 실행
 - `nmsg-loop`: 버티컬 슬라이스 단위 구현·에셋·미니 QA 반복
@@ -31,7 +31,7 @@ graph TD
 ### 2) 격리된 게임 개발 스킬 (114종)
 경로: `.tools/skills/` (루트 `INDEX.md` 및 `01-setup`~`08-ship`, `shared` 스테이지별 `INDEX.md`)
 - **Awesome Gamedev Agent Skills (30종, v3.1.0):** Godot 전용 16종 + 엔진 중립 보완 14종(`roguelike`, `rpg`, `save-systems`, `game-ui-ux`, `game-feel`, `input-systems`, `procedural-gen`, `dialogue-systems`, `camera-systems`, `audio-design`, `shader-programming`, `performance-optimization`, `steam-publish`, `itch-publish`)
-- **Game Studios 프레임워크 (78종, v1.3.0):** 기획·아키텍처·스프린트·QA·릴리스 워크플로 (`.agent/agents/` 49종·`.agent/rules/` 14종 연동)
+- **Game Studios 프레임워크 (78종, v1.3.0):** 기획·아키텍처·스프린트·QA·릴리스 워크플로 (`.agents/agents/` 49종·`.agents/rules/` 14종 연동)
 - **pixelfx (1종, v0.3.1, 승인 완료):** `.tools/skills/05-asset/pixelfx/` — 코드 기반 픽셀 VFX 엔진 및 스프라이트 시트 익스포터
 - **agent-sprite-forge (5종, v0.7.0):** `.tools/skills/05-asset/{codeart2d, generate2dmap, generate2dmedia, generate2dsprite, video2dsprite}/`
 
