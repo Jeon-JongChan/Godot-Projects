@@ -17,6 +17,7 @@ test/
 
 # ── 에이전트 · AI · 개발 도구 ──
 .docs/
+.agents/
 .gemini/
 .forge/
 .archify/

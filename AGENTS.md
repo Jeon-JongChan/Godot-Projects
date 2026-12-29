@@ -11,9 +11,9 @@
   - Gemini CLI: `.gemini/skills/` (`.agents/skills`와 디렉터리 정션으로 동기화됨)
 - **격리된 게임 개발 스킬 (114종):** `.tools/skills/` (`INDEX.md` 및 `01-setup`~`08-ship`, `shared` 스테이지별 `INDEX.md`)
 - **프로젝트 상태·설계 문서:** `.tools/nmsg-state.md`, `.tools/design/` (`CONTEXT.md`, `game-brief.md`, `gdd/`, `art/`, `registry/`, `slices/`)
-- **전문 에이전트 (49종):** `.agents/agents/<agent-name>.md`
-- **개발 규칙 (14종):** `.agents/rules/<rule-name>.md`
-- **프레임워크 내부 문서·템플릿:** `.agents/docs/`
+- **전문 에이전트 (49종):** `.tools/ccgs/agents/<agent-name>.md`
+- **개발 규칙 (14종):** `.tools/ccgs/rules/<rule-name>.md`
+- **프레임워크 내부 문서·템플릿:** `.tools/ccgs/docs/`
 - **Godot 엔진 레퍼런스:** `.tools/engine-reference/godot/`
 - **실제 Godot 게임 프로젝트:** `eradel/` (`eradel/app/project.godot`)
 
@@ -26,10 +26,10 @@
 | 스킬 내 표기 (CCGS 원문) | Antigravity 매핑 | Codex 매핑 |
 |---|---|---|
 | `AskUserQuestion` | `ask_question` (또는 번호 목록으로 질문 후 대기) | `request_user_input` (또는 번호 목록으로 질문 후 대기) |
-| `Agent` / `subagent_type` | `invoke_subagent` 또는 해당 `.agents/agents/<name>.md` 역할 로드 | `spawn_agent` 또는 해당 `.agents/agents/<name>.md` 역할 로드 |
+| `Agent` / `subagent_type` | `invoke_subagent` 또는 해당 `.tools/ccgs/agents/<name>.md` 역할 로드 | `spawn_agent` 또는 해당 `.tools/ccgs/agents/<name>.md` 역할 로드 |
 | `Skill(<name>)` | `.agents/skills/<name>/SKILL.md`를 직접 읽어 실행 | `.agents/skills/<name>/SKILL.md`를 직접 읽어 실행 |
 | `Read`, `Glob`, `Grep`, `Write`, `Edit` | `read_file`, `run_command`/`grep`, `write_file`, `edit_file` | 파일 읽기/검색 도구, `apply_patch` / 셸 |
-| `bash .agents/.../*.sh` (Windows) | `C:\Program Files\Git\bin\bash.exe`로 실행 (`System32\bash.exe` WSL 릴레이 회피) | `C:\Program Files\Git\bin\bash.exe`로 실행 |
+| `bash .tools/ccgs/.../*.sh` (Windows) | `C:\Program Files\Git\bin\bash.exe`로 실행 (`System32\bash.exe` WSL 릴레이 회피) | `C:\Program Files\Git\bin\bash.exe`로 실행 |
 
 ---
 

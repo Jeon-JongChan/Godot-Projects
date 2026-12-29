@@ -12,8 +12,8 @@ graph TD
     A[Antigravity / Codex / Gemini] --> B[.agents/skills & .gemini/skills<br/>nmsg 3종 코어]
     B --> S[.tools/skills/<stage>/INDEX.md<br/>격리 스킬 114종]
     B --> D[.tools/design/ & .tools/nmsg-state.md]
-    A --> C[.agents/agents]
-    A --> R[.agents/rules]
+    A --> C[.tools/ccgs/agents]
+    A --> R[.tools/ccgs/rules]
     A --> K[.tools/engine-reference/godot]
 
     S --> E[Awesome Gamedev Godot 16종 + 보완 14종]
@@ -31,7 +31,7 @@ graph TD
 ### 2) 격리된 게임 개발 스킬 (114종)
 경로: `.tools/skills/` (루트 `INDEX.md` 및 `01-setup`~`08-ship`, `shared` 스테이지별 `INDEX.md`)
 - **Awesome Gamedev Agent Skills (30종, v3.1.0):** Godot 전용 16종 + 엔진 중립 보완 14종(`roguelike`, `rpg`, `save-systems`, `game-ui-ux`, `game-feel`, `input-systems`, `procedural-gen`, `dialogue-systems`, `camera-systems`, `audio-design`, `shader-programming`, `performance-optimization`, `steam-publish`, `itch-publish`)
-- **Game Studios 프레임워크 (78종, v1.3.0):** 기획·아키텍처·스프린트·QA·릴리스 워크플로 (`.agents/agents/` 49종·`.agents/rules/` 14종 연동)
+- **Game Studios 프레임워크 (78종, v1.3.0):** 기획·아키텍처·스프린트·QA·릴리스 워크플로 (`.tools/ccgs/agents/` 49종·`.tools/ccgs/rules/` 14종 연동)
 - **pixelfx (1종, v0.3.1, 승인 완료):** `.tools/skills/05-asset/pixelfx/` — 코드 기반 픽셀 VFX 엔진 및 스프라이트 시트 익스포터
 - **agent-sprite-forge (5종, v0.7.0):** `.tools/skills/05-asset/{codeart2d, generate2dmap, generate2dmedia, generate2dsprite, video2dsprite}/`
 
