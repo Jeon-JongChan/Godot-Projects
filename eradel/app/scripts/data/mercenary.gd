@@ -27,18 +27,84 @@ const ROW_SLOTS: int = 3
 @export var attack: int = 10
 
 @export var hp: int = 80
-## 던전 편성 위치값 (0=전열, 1=중열, 2=후열). 생성 시 랜덤 부여되며 이후 변경 불가.
+## 던전 편성 위치값 (0=전열, 1=중열, 2=후열). 생성 시 선호 열을 부여하고, 출진 전에 자유롭게 바꿀 수 있다.
 @export var row: int = Row.FRONT
+@export var formation_slot: int = -1
 ## 다키스트 던전 스트레스 수치 (0 ~ 100, 100 도달 시 고통/붕괴 상태 진입 위험)
 @export var stress: int = 0
-## 대장간 강화 무기 레벨 (1 ~ 5)
-@export var weapon_level: int = 1
-## 대장간 강화 방어구 레벨 (1 ~ 5)
-@export var armor_level: int = 1
-## 대장간 강화 투구 레벨 (1 ~ 5)
-@export var helmet_level: int = 1
-## 대장간 강화 장신구/반지 레벨 (1 ~ 5)
-@export var ring_level: int = 1
+## 대장간 강화 무기 레벨 (0 ~ 5)
+@export var weapon_level: int = 0
+## 대장간 강화 방어구 레벨 (0 ~ 5)
+@export var armor_level: int = 0
+## 대장간 강화 투구 레벨 (0 ~ 5)
+@export var helmet_level: int = 0
+## 대장간 강화 장신구/반지 레벨 (0 ~ 5)
+@export var ring_level: int = 0
+## 상태는 부위별로 독립 보존한다.
+## 원본(+1 지급 장비)과 업데이트 신규(+0 지급 장비)의 강화 성장량 차이를 명시적으로 저장한다.
+## 구버전의 별도 무기/방어 보너스를 영구 스탯으로 숨기지 않고 장비 기여치로 유지한다.
+@export var legacy_gear_curve: bool = false
+@export var legacy_gear_overflow: Dictionary = {}
+
+const GEAR_SLOTS := ["weapon", "armor", "helmet", "ring"]
+const GEAR_NAMES := {"weapon":"무기", "armor":"갑옷", "helmet":"투구", "ring":"장신구"}
+const GEAR_STATES := ["stable", "unstable", "damaged"]
+@export var gear_states: Dictionary = {}
+
+func gear_slot(slot: String) -> String:
+	return "ring" if slot == "accessory" else slot
+
+func gear_level(slot: String) -> int:
+	var key := gear_slot(slot)
+	return clampi(int(get(key + "_level")), 0, 5) if key in GEAR_SLOTS else 0
+
+func gear_state(slot: String) -> String:
+	return str(gear_states.get(gear_slot(slot), "stable"))
+
+## 표시·전투에 공통으로 쓰는 장비 자체 기여분. 부상·도핑·용병의 고유 능력치를 깎지 않는다.
+func gear_stats(slot: String, lv: int = -1, condition: String = "") -> Dictionary:
+	var key := gear_slot(slot)
+	if lv < 0: lv = gear_level(key)
+	if condition.is_empty(): condition = gear_state(key)
+	var values: Dictionary = {}
+	var paid := clampi(lv,0,5) + int(legacy_gear_overflow.get(key,0))
+	if legacy_gear_curve:
+		# 원본의 무기 제련 +2 직접 공격 +2/3 별도 피해, 갑옷은 전사/성직자별 방어 성장.
+		match key:
+			"weapon": values = {"공격력":5+4*paid, "최대 피해 가산":paid}
+			"armor":
+				var base_prot := 10 if category=="전사" else (5 if category=="성직자" else 0)
+				var growth := 3 if category=="전사" else (2 if category=="성직자" else 0)
+				values = {"체력":15+8*paid,"방어":base_prot+growth*paid}
+			"helmet": values={"체력":10+5*paid}
+			"ring": values={"공격력":3+paid}
+	else:
+		# 신규 용병은 c3 작업대/강화 성장량을 그대로 사용한다.
+		match key:
+			"weapon": values = {"공격력": 5 + 2 * lv}
+			"armor": values = {"체력": 15 + 8 * lv, "방어": 5 + 3 * lv}
+			"helmet": values = {"체력": 10 + 5 * lv}
+			"ring": values = {"공격력": 3 + lv}
+	if condition == "damaged":
+		for stat in values:
+			values[stat] = roundi(float(values[stat]) * 0.8)
+	return values
+
+func set_gear(slot: String, lv: int, condition: String) -> void:
+	var key := gear_slot(slot)
+	if key not in GEAR_SLOTS or condition not in GEAR_STATES: return
+	var before := gear_stats(key)
+	set(key + "_level", clampi(lv, 0, 5))
+	gear_states[key] = condition
+	var after := gear_stats(key)
+	attack += int(after.get("공격력", 0)) - int(before.get("공격력", 0))
+	max_hp = maxi(1, max_hp + int(after.get("체력", 0)) - int(before.get("체력", 0)))
+	hp = clampi(hp, 0, max_hp) # 수리로 현재 HP를 반복 회복할 수 없다.
+
+func stabilize_carried_gear() -> void:
+	for key in GEAR_SLOTS:
+		if gear_state(key) == "unstable": set_gear(key, gear_level(key), "stable")
+
 # 패널티는 프로토타입 단계에서는 전투 능력치에 영향을 주지 않으며 순수 기록용으로 사용됨
 @export var penalties: Array[String] = []
 ## 노숙 등으로 부여된 전투/저항 디버프 ID 목록 ("chilled", "sleep_deprived")
@@ -192,11 +258,16 @@ func to_dict() -> Dictionary:
 		"attack": attack,
 		"hp": hp,
 		"row": row,
+		"formation_slot":formation_slot,
 		"stress": stress,
 		"weapon_level": weapon_level,
 		"armor_level": armor_level,
 		"helmet_level": helmet_level,
 		"ring_level": ring_level,
+		"forge_version": 2,
+		"legacy_gear_curve":legacy_gear_curve,
+		"legacy_gear_overflow":legacy_gear_overflow.duplicate(),
+		"gear_states": gear_states.duplicate(),
 		"penalties": penalties.duplicate(),
 		"debuffs": debuffs.duplicate(),
 		"recovery_lock_retreats": recovery_lock_retreats,
@@ -218,11 +289,30 @@ static func from_dict(data: Dictionary) -> Mercenary:
 	m.hp = int(data.get("hp", m.max_hp))
 	# 구버전 저장 데이터엔 위치값이 없으므로 이름 해시로 안정적으로 부여
 	m.row = clampi(int(data.get("row", absi(m.merc_name.hash()) % 3)), Row.FRONT, Row.BACK)
+	m.formation_slot = clampi(int(data.get("formation_slot", -1)),-1,2)
 	m.stress = int(data.get("stress", 0))
-	m.weapon_level = int(data.get("weapon_level", 1))
-	m.armor_level = int(data.get("armor_level", 1))
-	m.helmet_level = int(data.get("helmet_level", 1))
-	m.ring_level = int(data.get("ring_level", 1))
+	var version:=int(data.get("forge_version",0))
+	m.legacy_gear_curve=version==0 or bool(data.get("legacy_gear_curve",false))
+	var persisted_overflow = data.get("legacy_gear_overflow",{})
+	for key in GEAR_SLOTS:
+		if version==0:
+			# 원본의 무료 +1은 새 +0이다. 각 유상 횟수를 계수한다(이전엔 상한 미적용).
+			var paid:=maxi(0,int(data.get(key+"_level",1))-1)
+			m.set(key+"_level",mini(5,paid))
+			if paid>5: m.legacy_gear_overflow[key]=paid-5
+			if key=="weapon":
+				# 원래 attack에는 직접 강화가 이미 포함됐다. 전투용 별도 가산 +2/강만 한 번 더 흡수.
+				m.attack+=2*paid
+		else:
+			m.set(key+"_level",clampi(int(data.get(key+"_level",0)),0,5))
+			if m.legacy_gear_curve and persisted_overflow is Dictionary:
+				var overflow:=maxi(0,int(persisted_overflow.get(key,0)))
+				if overflow>0: m.legacy_gear_overflow[key]=overflow
+	var gs = data.get("gear_states",{})
+	if gs is Dictionary and version>0:
+		for key in GEAR_SLOTS:
+			var condition:=str(gs.get(key,"stable"))
+			m.gear_states[key]=condition if condition in GEAR_STATES else "stable"
 	var pens: Array = data.get("penalties", [])
 	m.penalties.clear()
 	for p in pens:
@@ -260,17 +350,17 @@ func get_crit() -> float:
 
 ## 무기 강화를 반영한 용병의 기준 공격력(ATK)을 반환합니다 (파티 전투력 요약 표시용).
 func get_atk() -> int:
-	return maxi(1, int(round(float(attack + (weapon_level - 1) * 2) * _doping_mult("atk"))))
+	return maxi(1, int(round(float(attack) * _doping_mult("atk"))))
 
 
 ## 다키스트 던전 6대 전투 능력치: 최소 피해량(DMG Min)을 계산합니다.
 func get_dmg_min() -> int:
-	return maxi(1, int(round(float(attack - 2 + (weapon_level - 1) * 2) * _doping_mult("atk"))))
+	return maxi(1, int(round(float(attack - 2) * _doping_mult("atk"))))
 
 
 ## 다키스트 던전 6대 전투 능력치: 최대 피해량(DMG Max)을 계산합니다.
 func get_dmg_max() -> int:
-	return maxi(2, int(round(float(attack + 3 + (weapon_level - 1) * 3) * _doping_mult("atk"))))
+	return maxi(2, int(round(float(attack + 3 + int(gear_stats("weapon").get("최대 피해 가산",0))) * _doping_mult("atk"))))
 
 
 ## 다키스트 던전 6대 전투 능력치: 회피율(DODGE)을 계산합니다.
@@ -287,9 +377,13 @@ func get_dodge() -> int:
 func get_prot() -> int:
 	var prot := 0
 	if category == "전사":
-		prot = 10 + (armor_level - 1) * 3
+		prot = 10
 	elif category == "성직자":
-		prot = 5 + (armor_level - 1) * 2
+		prot = 5
+	if legacy_gear_curve:
+		prot = int(gear_stats("armor").get("방어",0))
+	else:
+		prot += int(gear_stats("armor").get("방어",5))-5
 	if has_debuff(DEBUFF_CHILLED):
 		prot -= 10
 	if str(doping_buff.get("stat", "")) == "prot":

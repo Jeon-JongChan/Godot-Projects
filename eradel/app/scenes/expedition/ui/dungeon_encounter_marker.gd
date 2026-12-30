@@ -47,6 +47,10 @@ func setup(p_kind: String, p_mob_tex: Texture2D = null) -> void:
 
 ## 파티가 걸어가는 시간 동안 오브젝트가 어둠 속에서 드러나는 연출을 시작한다.
 func approach(sec: float) -> Tween:
+	if UiKit.still_motion:
+		_reveal = 1.0
+		queue_redraw()
+		return null
 	var tw := create_tween()
 	tw.tween_property(self, "_reveal", 1.0, sec).set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_OUT)
 	return tw
@@ -54,6 +58,12 @@ func approach(sec: float) -> Tween:
 
 ## 도착 연출을 재생하고 연출이 끝나기까지 걸리는 시간(초)을 돌려준다.
 func play_arrival() -> float:
+	if UiKit.still_motion:
+		if kind == "treasure":
+			_open_at = _t
+			queue_redraw()
+			return CHEST_OPEN_SEC
+		return 0.6 if kind in ["event","boss"] else 0.0
 	if kind == "treasure":
 		_open_at = _t
 		return CHEST_OPEN_SEC
@@ -66,14 +76,33 @@ func play_arrival() -> float:
 
 ## 서서히 사라진 뒤 스스로 제거한다.
 func dismiss(sec: float = 0.3) -> void:
+	if UiKit.still_motion or sec <= 0.0:
+		queue_free()
+		return
 	var tw := create_tween()
 	tw.tween_property(self, "modulate:a", 0.0, sec)
 	tw.tween_callback(queue_free)
 
 
+var _until_draw := 0.0
+
+func _ready() -> void:
+	add_to_group("eradel_motion_clients")
+	_sync_motion_preference(UiKit.still_motion)
+
+func _sync_motion_preference(still: bool) -> void:
+	set_process(not still)
+	if still:
+		_reveal = 1.0
+		_flash = 0.0
+		queue_redraw()
+
 func _process(delta: float) -> void:
 	_t += delta
-	queue_redraw()
+	_until_draw -= delta
+	if _until_draw <= 0.0:
+		_until_draw = 1.0 / 18.0
+		queue_redraw()
 
 
 ## 종류별 오브젝트를 복도 바닥에 그린다.
@@ -136,7 +165,7 @@ func _draw_chest(fog: Color, s: float) -> void:
 	var sc := 2.6 * s
 	var t := fmod(_t, 0.5)
 	if _open_at >= 0.0:
-		t = CHEST_OPEN_FROM + minf(_t - _open_at, CHEST_OPEN_SEC)
+		t = CHEST_OPEN_FROM + (CHEST_OPEN_SEC if UiKit.still_motion else minf(_t - _open_at, CHEST_OPEN_SEC))
 	_draw_sheet(CHEST_SHEET, Vector2(176, 112), Vector2(88, 96), Vector2(anchor_x, FEET_Y), sc, t, fog)
 
 

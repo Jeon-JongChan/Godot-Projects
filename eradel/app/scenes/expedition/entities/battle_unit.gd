@@ -5,12 +5,15 @@ extends Control
 ## 아군(용병) 또는 적군(몬스터) 데이터를 바인딩하여 2D 사이드뷰 형태로 표시하며,
 ## 고딕 스타일 체력바, 10칸 분할 스트레스 핍 게이지, 머리 위 가시관 후광 및 발밑 액티브/타겟 마커를 지원합니다.
 
+const Ink := preload("res://scenes/expedition/entities/combat_ink.gd")
 const FloatingTextScene = preload("res://scenes/expedition/entities/floating_text.gd")
 
 # ── [경량화] 공유 효과음 에셋 & [오브젝트 풀] 데미지 텍스트/오디오 풀 참조 ──
 static var _sfx_normal_stream: AudioStream = null
 static var _sfx_crit_stream: AudioStream = null
 static var _sprite_tex_cache: Dictionary = {}
+static var _art_anchor_cache: Dictionary = {}
+static var _art_pixels_cache: Dictionary = {}
 static var _vfx_sheet_cache: Dictionary = {}
 static var _grayscale_mat: ShaderMaterial = null
 
@@ -20,6 +23,8 @@ static func clear_caches() -> void:
 	_sfx_normal_stream = null
 	_sfx_crit_stream = null
 	_sprite_tex_cache.clear()
+	_art_anchor_cache.clear()
+	_art_pixels_cache.clear()
 	_vfx_sheet_cache.clear()
 	_grayscale_mat = null
 var floating_text_pool: ObjectPool = null
@@ -88,18 +93,48 @@ var _head_turn_marker: Node2D
 var _head_target_marker: Node2D
 var _turn_halo_tween: Tween
 var _target_halo_tween: Tween
-var _idle_tween: Tween
+# The three presentation layers never own the slot, hitbox, HP label, turn
+# marker or target. Pose and idle can overlap without competing for a property.
+var _stance_rig: Control
+var _pose_rig: Control
+var _breath_rig: Control
+var _contact_clock: Tween
+var _release_clock: Tween
+var _motion_settings: Node
+var _idle_phase := 0.0
+var _profile := Vector4(2.65, 0.6, 0.014, 0.033)
+var _gesture := ""
+var _age := 0.0
+var _span := 0.0
+var _contact := 0.0
+var _travel := Vector2.ZERO
+var _strong := false
+var _profile_key := ""
+var _active_shift := 0.0
+var _aim:=""
+var _aim_mark:Node2D
+var _joint_mesh: Polygon2D
+var _joint_rest := PackedVector2Array()
+var _contact_uv:=Vector2(0.5,0.5)
+var _head_uv:=Vector2(0.5,0.10)
+var _release_uv:=Vector2(0.7,0.48)
+var _marker_home:=Vector2(55,10)
+var _joint_acc := 0.0
+const JOIN_COLS:=6
+const JOIN_ROWS:=8
 
 
 func _init() -> void:
 	custom_minimum_size = Vector2(110, 205)
 	size = Vector2(110, 205)
 	pivot_offset = Vector2(55, 100)
-	mouse_filter = MOUSE_FILTER_PASS
+	mouse_filter = MOUSE_FILTER_STOP
 	_build_ui()
 
 
 func _ready() -> void:
+	add_to_group("eradel_motion_clients")
+	_motion_settings = get_node_or_null("/root/SettingsManager")
 	_start_idle_motion()
 
 
@@ -114,6 +149,7 @@ func setup_as_mercenary(m: Mercenary) -> void:
 	attack_power = m.attack
 	base_spd = m.get_spd()
 	category_job = "%s · %s" % [m.category, m.job]
+	_start_idle_motion()
 	active_buffs.clear()
 	has_acted_round = false
 	_sync_buff_fields()
@@ -140,6 +176,7 @@ func setup_as_monster(mon: Dictionary) -> void:
 	attack_power = mon.get("attack", 10)
 	base_spd = int(mon.get("speed", _default_monster_spd(monster_id)))
 	category_job = str(mon.get("role", "어둠의 권속"))
+	_start_idle_motion()
 	if _shadow != null and visual_scale > 1.1:
 		_shadow.scale = Vector2(minf(1.85, visual_scale * 0.95), minf(1.4, visual_scale * 0.8))
 		_shadow.position = Vector2(55.0 * (1.0 - _shadow.scale.x), 158.0 * (1.0 - _shadow.scale.y))
@@ -239,11 +276,11 @@ func show_status_popup(text: String, color: Color) -> void:
 	var ft: FloatingText = null
 	if floating_text_pool != null:
 		ft = floating_text_pool.acquire() as FloatingText
-		ft.on_finished = func(n: Node): floating_text_pool.release(n)
+		ft.on_finished = Callable(floating_text_pool,"release")
 	else:
 		ft = FloatingTextScene.new()
 		get_parent().add_child(ft)
-	ft.popup(text, color, global_position + Vector2(size.x * 0.5, 8.0), false)
+	ft.popup(text,color,get_global_transform()*Vector2(55,29),false)
 
 
 ## 대상 유닛에 출혈(DoT) 상태를 부여하거나 남은 턴·피해량을 갱신합니다.
@@ -252,6 +289,7 @@ func apply_bleed(turns: int, dmg: int) -> void:
 		return
 	var next_dmg: int = maxi(bleed_damage, dmg)
 	add_buff("출혈", "BLEED", -float(next_dmg), turns)
+	play_support_motion("wound")
 	show_status_popup("🩸 출혈 (%d라운드)" % bleed_turns, Color("d93838"))
 
 
@@ -283,7 +321,7 @@ func _build_ui() -> void:
 
 	_visual_root = Control.new()
 	_visual_root.set_anchors_preset(PRESET_FULL_RECT)
-	_visual_root.mouse_filter = MOUSE_FILTER_PASS
+	_visual_root.mouse_filter = MOUSE_FILTER_IGNORE
 	add_child(_visual_root)
 
 	# 1. 발밑 그림자 (타원형 다크 섀도우)
@@ -304,12 +342,16 @@ func _build_ui() -> void:
 	# 3. 발밑 타겟 선택 브래킷 (Ground Target Bracket `[   ]`)
 	_build_ground_target_bracket()
 
+	_stance_rig = _rig(_visual_root, "Stance")
+	_pose_rig = _rig(_stance_rig, "Gesture")
+	_breath_rig = _rig(_pose_rig, "Breath")
+
 	# 4. 캐릭터 그래픽 노드 (도형 플레이스홀더)
 	_unit_shape = Control.new()
 	_unit_shape.position = Vector2(0, 20)
 	_unit_shape.size = Vector2(110, 140)
-	_unit_shape.mouse_filter = MOUSE_FILTER_PASS
-	_visual_root.add_child(_unit_shape)
+	_unit_shape.mouse_filter = MOUSE_FILTER_IGNORE
+	_breath_rig.add_child(_unit_shape)
 
 	# 5. 스프라이트 이미지 슬롯 (추후 에셋 교체용)
 	_sprite_rect = TextureRect.new()
@@ -318,7 +360,8 @@ func _build_ui() -> void:
 	_sprite_rect.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
 	_sprite_rect.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
 	_sprite_rect.visible = false
-	_visual_root.add_child(_sprite_rect)
+	_sprite_rect.mouse_filter = MOUSE_FILTER_IGNORE
+	_breath_rig.add_child(_sprite_rect)
 
 	# 6. 머리 위 고딕 가시관 액티브 마커 (Iron Crown / Radiant Spike Halo)
 	_build_head_turn_marker()
@@ -328,9 +371,84 @@ func _build_ui() -> void:
 
 	# 8. 하단 다키스트 던전 스타일 상태창 (이름, 체력바, 스트레스 핍)
 	_build_status_panel()
+	_ignore_decoration_input(_visual_root)
 
 
 ## 발밑에 표시되는 현재 턴 황금빛 룬 후광 원형 링을 생성합니다.
+func _ignore_decoration_input(parent:Node)->void:
+	for n in parent.get_children():
+		if n is Control:n.mouse_filter=MOUSE_FILTER_IGNORE
+		_ignore_decoration_input(n)
+
+
+static func _art_pixels(tex:Texture2D)->Image:
+	if tex==null:return null
+	var key:=tex.resource_path
+	if key.is_empty():key=str(tex.get_instance_id())
+	if _art_pixels_cache.has(key):return _art_pixels_cache[key]
+	var im:=tex.get_image()
+	if im==null or im.is_empty():return null
+	if im.is_compressed() and im.decompress()!=OK:return null
+	_art_pixels_cache[key]=im
+	return im
+
+
+## Returns the texture pixel seen at a point on the actual current posed mesh.
+## A triangle is reconstructed using barycentric coordinates, matching the draw mesh.
+func _mesh_pixel_at(local_point:Vector2)->Vector2:
+	if not is_instance_valid(_joint_mesh):return Vector2(-1,-1)
+	var local:Vector2=_joint_mesh.get_global_transform().affine_inverse()*(get_global_transform()*local_point)
+	if not Rect2(Vector2.ZERO,_joint_rest[-1]).grow(14).has_point(local):return Vector2(-1,-1)
+	var pts:=_joint_mesh.polygon
+	var uv:=_joint_mesh.uv
+	for face in _joint_mesh.polygons:
+		var a:=pts[face[0]];var b:=pts[face[1]];var c:=pts[face[2]]
+		var ab:=b-a;var ac:=c-a;var ap:=local-a
+		var det:=ab.cross(ac)
+		if absf(det)<0.00001:continue
+		var t:=ap.cross(ac)/det;var u:=ab.cross(ap)/det
+		if t>=-0.0001 and u>=-0.0001 and t+u<=1.0001:
+			return uv[face[0]]*(1.0-t-u)+uv[face[1]]*t+uv[face[2]]*u
+	return Vector2(-1,-1)
+
+
+## 2=actual opaque body, 1=explicit status strip, 0=transparent slot.
+## Unit and stage use the same pick test; no random decisions or HP mutations.
+func pick_kind(point:Vector2)->int:
+	if is_dead or not is_visible_in_tree() or is_queued_for_deletion():return 0
+	if is_instance_valid(_joint_mesh):
+		var pixel:=_mesh_pixel_at(point)
+		var im:=_art_pixels(_joint_mesh.texture)
+		if im!=null and pixel.x>=0 and pixel.y>=0 and pixel.x<float(im.get_width()) and pixel.y<float(im.get_height()) and im.get_pixelv(Vector2i(pixel)).a>=0.32:return 2
+	elif _sprite_rect.visible and _sprite_rect.texture!=null:
+		var sp:=_sprite_rect.get_global_transform().affine_inverse()*(get_global_transform()*point)
+		var tex:=_art_pixels(_sprite_rect.texture)
+		if tex!=null:
+			var dim:=Vector2(tex.get_size())*minf(_sprite_rect.size.x/tex.get_width(),_sprite_rect.size.y/tex.get_height())
+			var origin:=(_sprite_rect.size-dim)*0.5
+			var uv:Vector2=(sp-origin)/dim
+			if uv.x>=0 and uv.x<1 and uv.y>=0 and uv.y<1 and tex.get_pixelv(Vector2i(uv*Vector2(tex.get_size()))).a>=0.32:return 2
+	else:
+		if Rect2(_unit_shape.position,_unit_shape.size).has_point(point):return 2
+	var status:Vector2=_status_box.get_global_transform().affine_inverse()*(get_global_transform()*point)
+	if Rect2(Vector2.ZERO,_status_box.size).has_point(status):return 1
+	return 0
+
+
+func _has_point(point:Vector2)->bool:
+	return pick_kind(point)>0
+
+
+func _rig(parent: Control, tag: String) -> Control:
+	var c := Control.new()
+	c.name = tag
+	c.size = Vector2(110,205)
+	c.pivot_offset = Vector2(55,166)
+	c.mouse_filter = MOUSE_FILTER_IGNORE
+	parent.add_child(c)
+	return c
+
+
 func _build_ground_active_aura() -> void:
 	_ground_active_aura = Node2D.new()
 	_ground_active_aura.visible = false
@@ -607,7 +725,9 @@ func _update_view() -> void:
 func add_stress(amount: int) -> void:
 	if not is_ally or is_dead:
 		return
+	var before := current_stress
 	current_stress = clamp(current_stress + amount, 0, max_stress)
+	var actual := absi(current_stress-before)
 	if merc_data != null:
 		merc_data.stress = current_stress
 	_update_stress_pips()
@@ -616,18 +736,20 @@ func add_stress(amount: int) -> void:
 	var ft: FloatingText = null
 	if floating_text_pool != null:
 		ft = floating_text_pool.acquire() as FloatingText
-		ft.on_finished = func(n: Node): floating_text_pool.release(n)
+		ft.on_finished = Callable(floating_text_pool,"release")
 	else:
 		ft = FloatingTextScene.new()
 		get_parent().add_child(ft)
-	ft.popup("+%d 스트레스" % amount, Color("d154ec"), global_position + Vector2(size.x * 0.5, 0), false)
+	ft.popup("+%d 스트레스" % actual if actual>0 else "스트레스 최대", Color("d154ec"), get_global_transform()*Vector2(55,52),false)
 
 
 ## 아군 유닛의 스트레스를 회복시키고 시각 효과를 연출합니다.
 func heal_stress(amount: int) -> void:
 	if not is_ally or is_dead:
 		return
+	var before := current_stress
 	current_stress = clamp(current_stress - amount, 0, max_stress)
+	var actual := absi(current_stress-before)
 	if merc_data != null:
 		merc_data.stress = current_stress
 	_update_stress_pips()
@@ -636,36 +758,20 @@ func heal_stress(amount: int) -> void:
 	var ft: FloatingText = null
 	if floating_text_pool != null:
 		ft = floating_text_pool.acquire() as FloatingText
-		ft.on_finished = func(n: Node): floating_text_pool.release(n)
+		ft.on_finished = Callable(floating_text_pool,"release")
 	else:
 		ft = FloatingTextScene.new()
 		get_parent().add_child(ft)
-	ft.popup("-%d 스트레스" % amount, Color("4cd9c0"), global_position + Vector2(size.x * 0.5, 0), false)
+	ft.popup("-%d 스트레스" % actual if actual>0 else "스트레스 없음", Color("4cd9c0"), get_global_transform()*Vector2(55,47),false)
 
 
 ## 타겟 선택 여부를 전환하며 발밑 브래킷 및 머리 위 조준 마커를 제어합니다.
 func set_target_selected(selected: bool) -> void:
-	is_target_selected = selected
-	_head_target_marker.visible = selected
-	_ground_target_bracket.visible = selected or is_valid_target
-
-	if _target_halo_tween and _target_halo_tween.is_valid():
-		_target_halo_tween.kill()
-
-	if selected:
-		modulate = Color(1.2, 1.08, 1.08)
-		# 조준 마커 펄스 애니메이션
-		_target_halo_tween = create_tween().set_loops()
-		_target_halo_tween.tween_property(_head_target_marker, "scale", Vector2(1.15, 1.15), 0.35).set_trans(Tween.TRANS_SINE)
-		_target_halo_tween.tween_property(_head_target_marker, "scale", Vector2(0.95, 0.95), 0.35).set_trans(Tween.TRANS_SINE)
-	else:
-		_head_target_marker.scale = Vector2(1.0, 1.0)
-		if is_dead:
-			modulate = Color(0.4, 0.4, 0.4, 0.5)
-		elif is_valid_target:
-			modulate = Color(1.18, 1.12, 0.95)
-		else:
-			modulate = Color.WHITE
+	is_target_selected = selected and not is_dead
+	_head_target_marker.visible = is_target_selected
+	_ground_target_bracket.visible = is_target_selected or is_valid_target
+	if not is_dead:
+		modulate = Color(1.15,1.05,1.03) if is_target_selected else Color.WHITE
 
 
 ## 3단계 대상 선택 시 유효 타겟 하이라이트 상태를 전환합니다.
@@ -711,48 +817,48 @@ void fragment() {
 
 ## 현재 턴 활성화 상태(한 발 전진, 머리 위 가시관 후광, 발밑 황금 룬 링)를 제어합니다.
 func set_active_turn(active: bool) -> void:
-	is_active_turn = active
-	_head_turn_marker.visible = active
-	_ground_active_aura.visible = active
+	var entering := active and not is_active_turn and not is_dead
+	is_active_turn = active and not is_dead
+	_head_turn_marker.visible = is_active_turn
+	_ground_active_aura.visible = is_active_turn
+	if entering:
+		_emit_ink("turn", _marker_home+Vector2(0,10), 0.32, false, false)
 
-	if _turn_halo_tween and _turn_halo_tween.is_valid():
-		_turn_halo_tween.kill()
 
-	if active:
-		# 가시관 상하 부유 및 맥동 애니메이션
-		_turn_halo_tween = create_tween().set_loops()
-		_turn_halo_tween.tween_property(_head_turn_marker, "position:y", 6.0, 0.5).set_trans(Tween.TRANS_SINE)
-		_turn_halo_tween.tween_property(_head_turn_marker, "position:y", 12.0, 0.5).set_trans(Tween.TRANS_SINE)
+func _calm() -> bool:
+	return _motion_settings != null and (bool(_motion_settings.gameplay.get("reduced_motion",false)) or bool(_motion_settings.gameplay.get("photosensitivity",false)))
+
+
+func _sync_motion_preference(still: bool) -> void:
+	if not still: return
+	_breath_rig.position=Vector2.ZERO;_breath_rig.rotation=0.0;_breath_rig.scale=Vector2.ONE
+	_stance_rig.position=Vector2.ZERO;_active_shift=0.0
+	_head_target_marker.scale=Vector2.ONE;_head_turn_marker.position=_marker_home
+	_head_target_marker.position=_marker_home
+	# Stop contact presentation now; the separate contact clock must finish once.
+	if not _gesture.is_empty(): _sample_pose(true)
 	else:
-		_head_turn_marker.position.y = 12.0
-
-	var target_x: float = base_position.x + (24.0 if is_ally else -24.0)
-	var final_x: float = target_x if active else base_position.x
-
-	if is_inside_tree():
-		var tween := create_tween()
-		tween.tween_property(self, "position:x", final_x, 0.25).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	else:
-		position.x = final_x
+		_pose_rig.position=Vector2.ZERO;_pose_rig.rotation=0.0;_pose_rig.scale=Vector2.ONE
+	_update_joint_pose(true)
 
 
-## 유닛의 대기 호흡 모션 (유닛별 랜덤 위상 및 주기 편차로 자연스러운 호흡 연출)을 시작합니다.
 func _start_idle_motion() -> void:
-	if not is_inside_tree() or is_dead:
-		return
-	if _idle_tween and _idle_tween.is_valid():
-		_idle_tween.kill()
-	var dur: float = randf_range(1.10, 1.38)
-	var phase_delay: float = randf_range(0.0, 0.85)
-	_idle_tween = create_tween()
-	_idle_tween.tween_interval(phase_delay)
-	_idle_tween.tween_callback(func():
-		if not is_instance_valid(self) or not is_inside_tree() or is_dead:
-			return
-		_idle_tween = create_tween().set_loops()
-		_idle_tween.tween_property(_visual_root, "scale", Vector2(1.01, 0.965), dur).set_trans(Tween.TRANS_SINE)
-		_idle_tween.tween_property(_visual_root, "scale", Vector2(1.0, 1.0), dur).set_trans(Tween.TRANS_SINE)
-	)
+	# Stable phase from role/name/slot. Merely watching a unit consumes no RNG.
+	var slot := str(get_meta("grid_origin",Vector2.ZERO))
+	var key := (merc_data.category if is_ally and merc_data != null else monster_id) + "|" + unit_name + slot
+	_idle_phase = TAU * float(absi(key.hash()) % 251) / 251.0
+	_profile_key = merc_data.category if is_ally and merc_data != null else monster_id
+	match _profile_key:
+		"마법사": _profile = Vector4(2.15,4.6,0.019,0.018)
+		"레인저","도적": _profile = Vector4(3.15,0.6,0.030,0.028)
+		"성직자": _profile = Vector4(1.70,1.5,0.024,0.022)
+		MonsterDb.ID_SHADOW_HOUND: _profile = Vector4(3.85,1.6,0.041,0.048)
+		MonsterDb.ID_IRONCLAW_BERSERKER: _profile = Vector4(2.70,0.6,0.021,0.049)
+		MonsterDb.ID_FENRIR_WARCHIEF: _profile = Vector4(2.24,0.4,0.025,0.031)
+		MonsterDb.ID_GOLDFANG_WOLF_LORD: _profile = Vector4(1.77,0.35,0.019,0.030)
+		MonsterDb.ID_ANCIENT_WOLF_TOTEM: _profile = Vector4(1.48,2.15,0.008,0.008)
+		_: _profile = Vector4(2.65,0.50,0.014,0.033) if is_ally else Vector4(2.67,1.25,0.025,0.027)
+	_profile.x *= 0.96 + float(absi(key.hash()) % 17) * 0.005
 
 
 ## 아군/적군 도트 스프라이트(TextureRect/Sprite2D)를 우선 적용하고, 없을 경우 고딕 실루엣으로 폴백한다.
@@ -760,20 +866,15 @@ func _draw_placeholder() -> void:
 	for c in _unit_shape.get_children():
 		c.queue_free()
 	_anim_sprite = null
+	_joint_mesh = null
 	_anim_frame_count = 0
 
 	var base_color: Color = UiKit.GOLD if is_ally else Color("9a3838")
 	if is_ally and merc_data != null:
 		base_color = JobDb.category_color(merc_data.category)
 
-	# 1) 베이스 플랫폼 (발밑 그림자 타원)
-	var base_ring := Polygon2D.new()
-	base_ring.color = Color(0, 0, 0, 0.45)
-	base_ring.polygon = PackedVector2Array([
-		Vector2(25, 138), Vector2(85, 138), Vector2(92, 145),
-		Vector2(85, 151), Vector2(25, 151), Vector2(18, 145)
-	])
-	_unit_shape.add_child(base_ring)
+
+
 
 	if is_ally:
 		var cat := merc_data.category if merc_data != null else "전사"
@@ -824,16 +925,118 @@ func _get_cached_tex(path: String) -> Texture2D:
 
 
 func _attach_crisp_sprite(tex: Texture2D, flip_h: bool = false, size_scale: float = 1.0) -> void:
-	var sp := Sprite2D.new()
-	sp.texture = tex
-	sp.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-	sp.flip_h = flip_h
-	# 유닛 표준 발 위치 (55, 146) 정렬 및 크기 배율(1.0x / 1.3x / 1.8x) 반영
-	var target_h := 130.0 * maxf(0.5, size_scale)
-	var sc := target_h / maxf(1.0, float(tex.get_height()))
-	sp.scale = Vector2(sc, sc)
-	sp.position = Vector2(55.0, 146.0 - float(tex.get_height()) * sc * 0.5)
-	_unit_shape.add_child(sp)
+	# 63 vertices, 96 triangles: a low-cost elastic portrait rig.
+	# Top/head, shoulder/tool and trunk masks are separate; planted bottom row.
+	var art:=Polygon2D.new()
+	art.name="RolePuppet"
+	art.texture=tex
+	art.texture_filter=CanvasItem.TEXTURE_FILTER_NEAREST
+	var target_h:=130.0*maxf(0.5,size_scale)
+	var dim:=tex.get_size()*(target_h/maxf(1.0,float(tex.get_height())))
+	art.position=Vector2(55.0-dim.x*0.5,146.0-dim.y)
+	_joint_rest=PackedVector2Array()
+	var tex_uv:=PackedVector2Array()
+	var cells:Array[PackedInt32Array]=[]
+	for y in JOIN_ROWS+1:
+		for x in JOIN_COLS+1:
+			var u:=Vector2(float(x)/JOIN_COLS,float(y)/JOIN_ROWS)
+			_joint_rest.append(u*dim)
+			tex_uv.append(Vector2(1-u.x if flip_h else u.x,u.y)*tex.get_size())
+			if y<JOIN_ROWS and x<JOIN_COLS:
+				var i:=y*(JOIN_COLS+1)+x
+				var k:=i+JOIN_COLS+1
+				cells.append(PackedInt32Array([i,i+1,k+1]))
+				cells.append(PackedInt32Array([i,k+1,k]))
+	art.polygon=_joint_rest;art.uv=tex_uv;art.polygons=cells
+	_unit_shape.add_child(art)
+	_joint_mesh=art
+	_resolve_art_anchors(tex,flip_h)
+
+
+static func _nearest_opaque(im:Image, aim:Vector2i, bounds:Rect2i)->Vector2:
+	var hi:=bounds.end-Vector2i.ONE
+	var c:=aim.clamp(bounds.position,hi)
+	if im.get_pixelv(c).a>=0.48:return Vector2(c)+Vector2.ONE*0.5
+	# Expanding perimeter, bounded by the actual sprite extent. Only once per art.
+	for r in range(1,maxi(bounds.size.x,bounds.size.y)+1):
+		var best:=Vector2i.ZERO
+		var dist:=INF
+		for k in range(-r,r+1):
+			for q in [c+Vector2i(k,-r),c+Vector2i(k,r),c+Vector2i(-r,k),c+Vector2i(r,k)]:
+				if bounds.has_point(q) and im.get_pixelv(q).a>=0.48:
+					var d:=Vector2(q-c).length_squared()
+					if d<dist:best=q;dist=d
+		if dist<INF:return Vector2(best)+Vector2.ONE*0.5
+	return Vector2(c)+Vector2.ONE*0.5
+
+
+func _resolve_art_anchors(tex:Texture2D, flip_h:bool)->void:
+	var key:=tex.resource_path
+	var found:Dictionary=_art_anchor_cache.get(key,{})
+	if found.is_empty():
+		var im:=_art_pixels(tex)
+		if im==null:return
+		var b:=im.get_used_rect()
+		if not b.has_area():return
+		# Relative to opaque extent, not the square texture's transparent padding.
+		# The hound's long body occupies a lower band than a standing hero.
+		var torso:=Vector2(b.position)+Vector2(b.size)*Vector2(0.49,0.50)
+		var head:=Vector2(b.position)+Vector2(b.size)*Vector2(0.48,0.09)
+		var hand:=Vector2(b.position)+Vector2(b.size)*Vector2(0.72 if is_ally else 0.28,0.46)
+		var dim:=Vector2(im.get_size())
+		found={"body":_nearest_opaque(im,Vector2i(torso),b)/dim,"head":_nearest_opaque(im,Vector2i(head),b)/dim,"hand":_nearest_opaque(im,Vector2i(hand),b)/dim}
+		_art_anchor_cache[key]=found
+	_contact_uv=found.body;_head_uv=found.head;_release_uv=found.hand
+	if flip_h:
+		_contact_uv.x=1.0-_contact_uv.x;_head_uv.x=1.0-_head_uv.x;_release_uv.x=1.0-_release_uv.x
+	# Markers stay registered to the art's opaque head region, not the top of the slot.
+	var head_local:=_unit_shape.position+_joint_mesh.position+_head_uv*_joint_rest[-1]
+	_marker_home=Vector2(head_local.x,head_local.y-17.0)
+	_head_turn_marker.position=_marker_home;_head_target_marker.position=_marker_home
+
+
+func _mesh_anchor_world(uv:Vector2)->Vector2:
+	if not is_instance_valid(_joint_mesh):return get_global_transform()*Vector2(55,92)
+	var cell:Vector2=uv*Vector2(JOIN_COLS,JOIN_ROWS)
+	var x:=clampi(int(floor(cell.x)),0,JOIN_COLS-1)
+	var y:=clampi(int(floor(cell.y)),0,JOIN_ROWS-1)
+	var f:=cell-Vector2(x,y)
+	var k:=y*(JOIN_COLS+1)+x
+	var q:=_joint_mesh.polygon
+	var p0:=q[k];var p1:=q[k+1];var p2:=q[k+JOIN_COLS+1];var p3:=q[k+JOIN_COLS+2]
+	# Match the actual two triangles' diagonal in the texture mesh.
+	var point:=p0 + (p1-p0)*f.x + (p3-p1)*f.y if f.x>=f.y else p0+(p2-p0)*f.y+(p3-p2)*f.x
+	return _joint_mesh.get_global_transform()*point
+
+
+func contact_world()->Vector2:
+	return _mesh_anchor_world(_contact_uv)
+
+
+func _update_joint_pose(still: bool) -> void:
+	if not is_instance_valid(_joint_mesh):return
+	if still or is_dead:
+		if _joint_mesh.polygon!=_joint_rest:_joint_mesh.polygon=_joint_rest
+		return
+	var v:=PackedVector2Array();v.resize(_joint_rest.size())
+	var dim:=_joint_rest[-1]
+	var wave:=sin(_idle_phase+0.7)
+	var side:=1.0 if is_ally else -1.0
+	var pose:=sin(PI*clampf(_age/maxf(0.001,_span),0.0,1.0)) if not _gesture.is_empty() else 0.0
+	for i in _joint_rest.size():
+		var u:=_joint_rest[i]/dim
+		var planted:=1.0-smoothstep(0.68,0.94,u.y)
+		# Profile masks approximate body articulation; exact sprite texture retained.
+		var upper:=exp(-4.8*pow(u.y-0.35,2.0))
+		var arms:=exp(-4.4*((u-Vector2(0.77 if is_ally else 0.30,0.48))/Vector2(0.42,0.35)).length_squared())
+		var flex:=Vector2(side*(wave*_profile.z*dim.x*0.32+pose*3.4*arms),sin(_idle_phase+u.x*1.5)*_profile.w*dim.y*0.21*upper)
+		match _profile_key:
+			MonsterDb.ID_SHADOW_HOUND: flex.y+=sin(_idle_phase*1.4+u.x*2.0)*2.0*upper;flex.x+=pose*3.2*side*upper
+			MonsterDb.ID_ANCIENT_WOLF_TOTEM: flex*=0.18
+			"레인저":flex.x-=pose*3.5*arms
+			"마법사","성직자":flex.y-=pose*4.6*arms
+		v[i]=_joint_rest[i]+flex*planted
+	_joint_mesh.polygon=v
 
 
 func _attach_animated_sheet(tex: Texture2D, frame_cnt: int, flip_h: bool = false, scale_mult: float = 1.0) -> void:
@@ -854,9 +1057,149 @@ func _attach_animated_sheet(tex: Texture2D, frame_cnt: int, flip_h: bool = false
 
 
 func _process(delta: float) -> void:
-	if _anim_sprite != null and is_instance_valid(_anim_sprite) and _anim_frame_count > 0:
-		_anim_acc += delta * _anim_fps
-		_anim_sprite.frame = int(_anim_acc) % _anim_frame_count
+	if not _breath_rig:
+		return
+	var still := _calm()
+	var side := 1.0 if is_ally else -1.0
+	_idle_phase = fmod(_idle_phase + delta * _profile.x * (1.22 if is_enraged else 1.0), TAU)
+	var a := sin(_idle_phase)
+	var b := sin(_idle_phase + 0.8)
+	if still or is_dead:
+		_breath_rig.position = Vector2.ZERO
+		_breath_rig.rotation = 0.0
+		_breath_rig.scale = Vector2.ONE
+	else:
+		_breath_rig.position = Vector2(b*_profile.z*49.0*side, -_profile.y*(a+1.0)*0.5)
+		_breath_rig.rotation = _profile.z*b*side
+		_breath_rig.scale = Vector2(1.0-_profile.w*a*0.38,1.0+_profile.w*a)
+		if _anim_sprite != null and is_instance_valid(_anim_sprite) and _anim_frame_count > 0:
+			_anim_acc += delta * _anim_fps
+			_anim_sprite.frame = int(_anim_acc) % _anim_frame_count
+	_joint_acc+=delta
+	if _joint_acc>=0.05:
+		_joint_acc=fmod(_joint_acc,0.05)
+		_update_joint_pose(still)
+	_active_shift = 0.0 if still else move_toward(_active_shift, (10.0 * side if is_active_turn else 0.0), delta * 70.0)
+	_stance_rig.position.x = _active_shift
+	_head_turn_marker.position = _marker_home + Vector2(0, 0.0 if still or not is_active_turn else -2.0*b)
+	_head_target_marker.scale = Vector2.ONE if still or not is_target_selected else Vector2.ONE*(1.0+0.037*b)
+	if not _gesture.is_empty():
+		_age += delta
+		_sample_pose(still)
+		if _age >= _span:
+			_gesture = ""
+			if not is_dead:
+				_pose_rig.position = Vector2.ZERO
+				_pose_rig.rotation = 0.0
+				_pose_rig.scale = Vector2.ONE
+			_pose_rig.modulate = Color.WHITE if not is_dead else Color("69636c")
+	elif not is_dead:
+		var aim_weight:=1.0 if not _aim.is_empty() and not still else 0.0
+		var art_side:=1.0 if is_ally else -1.0
+		var stance:=Vector2(-art_side*3,2)*aim_weight
+		if _profile_key in ["마법사","성직자"]:stance=Vector2(0,-3)*aim_weight
+		elif _profile_key=="레인저":stance=Vector2(-art_side*4,-1)*aim_weight
+		_pose_rig.position=stance
+		_pose_rig.rotation=-art_side*0.040*aim_weight
+		_pose_rig.scale=Vector2(1.0+aim_weight*0.012,1.0-aim_weight*0.025)
+
+
+func preview_aim(action:String)->void:
+	if _aim==action:return
+	_aim=action
+	if is_instance_valid(_aim_mark):_aim_mark.hide();_aim_mark.queue_free()
+	_aim_mark=null
+	if is_dead or action.is_empty() or not is_inside_tree():return
+	# A readiness arc on the active hero, separate from any target-hit mark.
+	if not _calm():_aim_mark=_emit_ink("ready",Vector2(75 if is_ally else 35,116),0.45,action=="skill",true)
+
+
+func _pose(kind: String, span: float, contact: float = 0.0, travel: Vector2 = Vector2.ZERO, strong: bool = false) -> void:
+	_gesture = kind
+	_span = span
+	_contact = contact
+	_age = 0.0
+	_travel = travel
+	_strong = strong
+	_sample_pose(_calm())
+
+
+func _sample_pose(still: bool) -> void:
+	var f := clampf(_age/maxf(_span,0.001),0.0,1.0)
+	var side := 1.0 if is_ally else -1.0
+	var offset := Vector2.ZERO
+	var tilt := 0.0
+	var squash := 0.0
+	var tint := Color.WHITE
+	var bell := sin(PI*f)
+	if not still:
+		match _gesture:
+			"slash","crush","claw","slam":
+				var wind := _contact * 0.46
+				var back := Vector2(-side*(17.0 if _strong else 10.0),4.0)
+				if _age < wind:
+					var k := smoothstep(0.0,wind,_age)
+					offset = back*k;tilt = -0.10*k*side;squash = -0.045*k
+				elif _age <= _contact:
+					var k := pow(clampf((_age-wind)/maxf(_contact-wind,0.001),0.0,1.0),2.5)
+					offset=back.lerp(_travel,k);tilt=lerpf(-0.10,0.15,k)*side;squash=lerpf(-0.045,0.04,k)
+					if _gesture=="slam": offset.y-=15.0*sin(k*PI);tilt=lerpf(-0.19,0.25,k)*side;squash-=0.055*k
+					elif _gesture=="claw":offset.y-=4.0*sin(k*PI);tilt*=1.35
+				else:
+					var k := smoothstep(_contact+0.035,_span,_age)
+					offset = _travel*(1.0-k);tilt = 0.15*(1.0-k)*side;squash = 0.04*(1.0-k)
+			"lightning","holy":
+				offset = Vector2(0,-13.0*bell);tilt = -0.077*bell*side;squash = 0.045*bell
+			"arrow","gun":
+				var draw := sin(PI*clampf(_age/maxf(_contact,0.01),0,1)*0.5) if _age<=_contact else 1.0-smoothstep(_contact,_span,_age)
+				offset = Vector2(-side*(8 if _gesture=="arrow" else 13)*draw,1.5*draw)
+				tilt = -0.095*draw*side;squash = -0.028*draw
+			"guard":
+				offset = Vector2(-4*side*bell,4*bell);tilt=-0.095*side*bell;squash=-0.065*bell
+			"focus","summon":
+				offset = Vector2(0,-7*bell);tilt=-0.07*side*bell;squash=0.062*bell
+			"roar":
+				offset=Vector2(-side*7*bell,4*bell);tilt=-0.20*side*bell;squash=0.12*bell
+			"phase":
+				offset=Vector2(0,-13*bell);tilt=0.0;squash=0.13*bell
+			"rage":
+				offset=Vector2(side*5*bell,2*bell);tilt=0.12*side*bell;squash=-0.07*bell
+			"hit":
+				var recoil := sin(PI*pow(f,0.62))*(1.0-f)
+				offset = Vector2(-side*(24.0 if _strong else 13.0)*recoil,-2.0*recoil)
+				tilt=-side*0.105*recoil;squash=-0.04*recoil
+			"fall":
+				tilt=-0.27*side*smoothstep(0,1,f);offset=Vector2(0,7*f);squash=-0.055*f
+	if _gesture=="hit":
+		tint=Color.WHITE.lerp(Color("edb39e"),(0.20 if still else 0.62)*(1.0-f))
+	elif _gesture=="fall":
+		tint=Color.WHITE.lerp(Color("69636c"),f)
+	_pose_rig.position=offset
+	_pose_rig.rotation=tilt
+	_pose_rig.scale=Vector2(1.0-squash*0.45,1.0+squash)
+	_pose_rig.modulate=tint
+
+
+func _emit_ink(kind: String, at: Vector2, seconds: float, strong: bool=false, on_body: bool=true) -> Node2D:
+	if not is_inside_tree(): return null
+	var fx := Ink.new()
+	fx.name="Ink_"+kind
+	fx.mark=kind;fx.life=seconds;fx.bold=strong;fx.still=_calm()
+	fx.facing=1.0 if is_ally else -1.0
+	fx.z_index=5
+	if on_body: _pose_rig.add_child(fx)
+	else: _visual_root.add_child(fx)
+	fx.position=at
+	return fx
+
+
+func play_support_motion(kind: String) -> void:
+	if not is_inside_tree() or is_dead: return
+	var x := 55.0
+	if kind=="guard" or kind=="block": x += 32.0*(1.0 if is_ally else -1.0)
+	var y := 87.0 if kind not in ["heal","wound"] else 53.0
+	_emit_ink(kind,Vector2(x,y),0.46 if kind!="turn" else 0.28)
+	if kind in ["guard","focus","summon","roar","phase","rage"]: _pose(kind,0.42)
 
 
 ## 아군 고딕 실루엣 드로잉 (다키스트 던전 1 스타일: 짙은 블랙 섀도우, 가려진 눈, 고대비 잉크 펜화)
@@ -1068,133 +1411,87 @@ func _draw_monster_silhouette(accent: Color) -> void:
 
 ## 1. 전사: 근접 돌진 대검 베기 애니메이션을 재생합니다.
 func play_melee_attack(target_unit: BattleUnit, on_impact: Callable = Callable()) -> void:
-	var start_pos := position
-	var dir := 1.0 if is_ally else -1.0
-	var rush_target := target_unit.position - Vector2(dir * 70.0, 0)
-
-	var tween := create_tween()
-	tween.tween_property(self, "position:x", start_pos.x - dir * 16.0, 0.12).set_trans(Tween.TRANS_QUAD)
-	tween.tween_property(self, "position", rush_target, 0.18).set_trans(Tween.TRANS_EXPO).set_ease(Tween.EASE_IN)
-	if on_impact.is_valid():
-		tween.tween_callback(on_impact)
-	tween.tween_interval(0.12)
-	tween.tween_property(self, "position", start_pos, 0.25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	var kind := "claw" if monster_id in [MonsterDb.ID_SHADOW_HOUND,MonsterDb.ID_IRONCLAW_BERSERKER] else "slash"
+	_attack(target_unit,on_impact,kind,false)
 
 
-## 2. 마법사: 비전 마력 영창 및 하늘에서 내리꽂히는 번개(Lightning) 공격을 재생합니다.
+func play_monster_pattern(target: BattleUnit, kind: String, on_impact: Callable) -> void:
+	_attack(target,on_impact,kind,kind in ["slam","crush"])
+
+
 func play_mage_attack(target_unit: BattleUnit, on_impact: Callable = Callable()) -> void:
-	var start_pos := position
-	var tween := create_tween()
-	# 공중 부유 및 신비로운 보랏빛/청백색 마력 오라 펄스
-	modulate = Color(1.6, 1.2, 2.2)
-	tween.tween_property(self, "position:y", start_pos.y - 20.0, 0.22).set_trans(Tween.TRANS_BACK).set_ease(Tween.EASE_OUT)
-	tween.tween_property(self, "scale", Vector2(1.18, 1.18), 0.18)
-	tween.tween_callback(func():
-		modulate = Color(2.0, 2.0, 2.5) # 섬광 방출
-		if on_impact.is_valid():
-			on_impact.call()
-	)
-	tween.tween_interval(0.18)
-	tween.tween_property(self, "position:y", start_pos.y, 0.25).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tween.parallel().tween_property(self, "scale", Vector2.ONE, 0.25)
-	tween.parallel().tween_property(self, "modulate", Color.WHITE, 0.25)
+	_attack(target_unit,on_impact,"holy" if _profile_key=="성직자" else "lightning",false)
 
 
-## 3. 총술사: 화약 권총/소총 사격 반동 킥백 및 머즐 플래시(Gun Shot)를 재생합니다.
 func play_gun_attack(target_unit: BattleUnit, on_impact: Callable = Callable()) -> void:
-	var start_pos := position
-	var dir := 1.0 if is_ally else -1.0
-	var tween := create_tween()
-	# 총구 조준 살짝 숙임
-	tween.tween_property(self, "position:x", start_pos.x + dir * 6.0, 0.1)
-	tween.tween_callback(func():
-		# 총구 위치 머즐 플래시 pixelfx 스폰
-		_spawn_muzzle_flash()
-		if on_impact.is_valid():
-			on_impact.call()
-	)
-	# 강렬한 반동 킥백 (뒤로 밀림)
-	tween.tween_property(self, "position:x", start_pos.x - dir * 18.0, 0.08).set_trans(Tween.TRANS_EXPO)
-	tween.tween_interval(0.14)
-	tween.tween_property(self, "position:x", start_pos.x, 0.22).set_trans(Tween.TRANS_SINE)
+	_attack(target_unit,on_impact,"gun",false)
 
 
-## 4. 궁수: 석궁/활 시위 당김 및 화살(Arrow) 고속 사격을 재생합니다.
 func play_arrow_attack(target_unit: BattleUnit, on_impact: Callable = Callable()) -> void:
-	var start_pos := position
-	var dir := 1.0 if is_ally else -1.0
-	var tween := create_tween()
-	# 시위 당김 예비동작 (호흡 멈춤)
-	tween.tween_property(self, "scale", Vector2(0.92, 1.06), 0.16)
-	tween.tween_callback(func():
-		_spawn_flying_arrow(target_unit, on_impact)
-	)
-	# 시위 튕김 반동
-	tween.tween_property(self, "scale", Vector2(1.08, 0.94), 0.08)
-	tween.tween_property(self, "scale", Vector2.ONE, 0.18)
+	_attack(target_unit,on_impact,"arrow",false)
 
 
-## 총구 머즐플래시 pixelfx 이펙트 스폰
-func _spawn_muzzle_flash() -> void:
-	if not is_inside_tree():
-		return
-	var pos := Vector2(85, 95) if is_ally else Vector2(25, 95)
-	var sp := UiKit.spawn_pixelfx_oneshot(self, "res://assets/sprites/vfx/muzzle_pistol/projectiles/muzzle-pistol/muzzle-pistol.png", pos, Vector2(1.3, 1.3))
-	if sp != null:
-		sp.flip_h = not is_ally
-
-
-## 날아가는 화살 pixelfx 투사체 스폰
-func _spawn_flying_arrow(target_unit: BattleUnit, on_impact: Callable) -> void:
-	if not is_inside_tree() or target_unit == null or not target_unit.is_inside_tree():
-		if on_impact.is_valid(): on_impact.call()
-		return
-	var a_tex := _get_cached_tex("res://assets/sprites/vfx/arrow/projectiles/arrow/arrow.png")
-	var p_start := global_position + Vector2(75 if is_ally else 35, 95)
-	var p_end := target_unit.global_position + Vector2(target_unit.size.x * 0.5, 95)
-	if a_tex != null:
-		var sp := Sprite2D.new()
-		sp.texture = a_tex
-		sp.texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
-		sp.hframes = 18
-		sp.frame = 0
-		sp.global_position = p_start
-		sp.flip_h = not is_ally
-		sp.scale = Vector2(1.2, 1.2)
-		var host_parent: Node = get_parent() if get_parent() != null else get_tree().root
-		host_parent.add_child(sp)
-		var tw := sp.create_tween()
-		tw.tween_property(sp, "global_position", p_end, 0.16).set_trans(Tween.TRANS_LINEAR)
-		tw.parallel().tween_property(sp, "frame", 17, 0.16)
-		tw.tween_callback(func():
-			if is_instance_valid(sp):
-				sp.queue_free()
-			if is_instance_valid(self) and on_impact.is_valid():
-				on_impact.call()
-		)
-	else:
-		if on_impact.is_valid(): on_impact.call()
-
-
-## 직업군 및 카테고리에 맞는 전용 공격 모션 자동 라우팅
-func play_attack_by_class(target_unit: BattleUnit, on_impact: Callable = Callable(), is_skill: bool = false) -> void:
+func play_attack_by_class(target_unit: BattleUnit, on_impact: Callable = Callable(), is_skill: bool=false) -> void:
 	if not is_ally:
-		play_melee_attack(target_unit, on_impact)
+		play_melee_attack(target_unit,on_impact)
 		return
-	var cat := merc_data.category if merc_data != null else "전사"
-	match cat:
-		"마법사":
-			play_mage_attack(target_unit, on_impact)
-		"레인저", "도적":
-			# 스킬 공격이거나 총술사 계열이면 총 사격, 일반 사격이면 화살 사격
-			if is_skill:
-				play_gun_attack(target_unit, on_impact)
-			else:
-				play_arrow_attack(target_unit, on_impact)
-		"성직자":
-			play_mage_attack(target_unit, on_impact)
-		_:
-			play_melee_attack(target_unit, on_impact)
+	var cat := merc_data.category if merc_data!=null else "전사"
+	_attack(target_unit,on_impact,JobDb.attack_type_for(cat,is_skill),is_skill)
+
+
+## These clocks preserve the old animation contact boundaries: melee .30,
+## spell .40, gun .10, arrow .16 windup + .16 travel. No visual ever deals
+## damage. Bound to this unit, the contact clock is canceled on checkpoint exit.
+func _attack(target_unit: BattleUnit, impact: Callable, kind: String, heavy: bool) -> void:
+	if not is_inside_tree() or not is_instance_valid(target_unit):
+		return
+	var t := 0.30
+	match kind:
+		"lightning","holy": t=0.40
+		"gun": t=0.10
+		"arrow": t=0.32
+	var side := 1.0 if is_ally else -1.0
+	var local_inv:=get_global_transform().affine_inverse()
+	var dest:=local_inv*target_unit.contact_world()
+	var from:=local_inv*contact_world()
+	# Turn-based reach remains unchanged; cap the *visual* step to avoid crossing
+	# 500+ px in seven frames from a back formation slot.
+	var reach:Vector2=(dest-from-Vector2(side*42.0,0)).limit_length(76.0 if heavy else 61.0)
+	_pose(kind,minf(0.65,t+0.26),t,reach,heavy)
+	if kind in ["slash","crush","claw","slam"] and not _calm():
+		_emit_ink("ready",Vector2(55.0+side*24,119),t,heavy)
+
+	if kind in ["holy","lightning","arrow","gun"]:
+		_emit_ink("focus" if kind in ["holy","lightning"] else "turn",Vector2(55+side*20.0,83),t,heavy)
+		var release := 0.04 if kind=="gun" else t-0.16
+		_release_clock=create_tween()
+		_release_clock.tween_interval(release)
+		_release_clock.tween_callback(_projectile.bind(target_unit,kind,t-release,heavy))
+	_contact_clock=create_tween()
+	_contact_clock.tween_interval(t)
+	_contact_clock.tween_callback(func():
+		if not is_queued_for_deletion() and is_instance_valid(target_unit) and not target_unit.is_queued_for_deletion() and impact.is_valid():
+			impact.call()
+	)
+
+
+func _projectile(target: BattleUnit, kind: String, seconds: float, heavy: bool) -> void:
+	if _calm() or not is_instance_valid(target) or not is_inside_tree(): return
+	var host := get_parent() as CanvasItem
+	if host==null: return
+	var fx:=Ink.new()
+	fx.mark={"lightning":"bolt","holy":"ray","arrow":"shaft","gun":"tracer"}.get(kind,"shaft")
+	fx.name="Ink_"+fx.mark
+	fx.life=seconds;fx.bold=false;fx.z_index=10
+	var start:=_mesh_anchor_world(_release_uv)
+	var finish:=target.contact_world()
+	var inv := host.get_global_transform().affine_inverse()
+	host.add_child(fx);fx.position=inv*start;fx.end=(inv*finish)-fx.position
+
+
+func cancel_pending_choreography() -> void:
+	for clock in [_contact_clock,_release_clock]:
+		if clock!=null and clock.is_valid(): clock.kill()
 
 
 ## 원거리/마법 공격 애니메이션을 재생합니다. (하위 호환)
@@ -1213,163 +1510,43 @@ func play_take_damage(dmg: int, is_crit: bool = false, atk_type: String = "slash
 	var ft: FloatingText = null
 	if floating_text_pool != null:
 		ft = floating_text_pool.acquire() as FloatingText
-		ft.on_finished = func(n: Node): floating_text_pool.release(n)
+		ft.on_finished = Callable(floating_text_pool,"release")
 	else:
 		ft = FloatingTextScene.new()
 		get_parent().add_child(ft)
 	var txt := "-%d" % dmg
-	if is_crit:
-		txt = "CRIT!  -%d" % dmg
-	var col := Color("ff2b2b") if not is_crit else Color("ff0033")
-	ft.popup(txt, col, global_position + Vector2(size.x * 0.5, 10), is_crit)
+	var col := Color("ffc7ad") if not is_crit else Color("ffde91")
+	ft.popup(txt,col,get_global_transform()*Vector2(55,6),is_crit)
 
-	var dir := -1.0 if is_ally else 1.0
-	var original_x := position.x
-	var knockback_dist: float = (38.0 if is_crit else 18.0) * dir
-	var hit_tween := create_tween()
-
-	# 순간 백색 히트 섬광(0.05s) + 크리티컬 짧은 정지감(hit-stop) → 크림슨 넉백 복귀
-	modulate = Color(2.2, 2.0, 2.0, 1.0)
-	hit_tween.tween_interval(0.05 if is_crit else 0.03)
-	hit_tween.tween_property(self, "modulate", Color("ff2222") if is_crit else Color("ff7777"), 0.03)
-	hit_tween.parallel().tween_property(self, "position:x", original_x + knockback_dist, 0.06)
-	hit_tween.tween_property(self, "position:x", original_x - knockback_dist * 0.5, 0.06)
-	if is_crit:
-		hit_tween.tween_property(self, "position:x", original_x + knockback_dist * 0.25, 0.05)
-	hit_tween.tween_property(self, "position:x", original_x, 0.09)
-	hit_tween.tween_property(self, "modulate", Color.WHITE if not is_dead else Color(0.28, 0.26, 0.26, 0.35), 0.15)
+	if not is_dead:
+		_pose("hit",0.33 if is_crit else 0.25,0.0,Vector2.ZERO,is_crit)
+	if is_ally and get_stat_buff("PROT")>0.0 and atk_type!="bleed":
+		_emit_ink("block",Vector2(78,114),0.28,false,false)
 
 
 ## 유닛 중앙에 1회성 pixelfx 도트 이펙트 시트를 재생합니다 (포효, 광폭화, 토템 소환 등).
 func play_vfx_oneshot(sheet_path: String, tint: Color = Color.WHITE, sc: Vector2 = Vector2(1.15, 1.15)) -> void:
-	if not is_inside_tree() or sheet_path.is_empty():
+	if _calm() or not is_inside_tree() or sheet_path.is_empty():
 		return
 	UiKit.spawn_pixelfx_oneshot(self, sheet_path, Vector2(size.x * 0.5, size.y * 0.48), sc, tint)
 
 
 ## 다키스트 던전 시그니처: 공격 타입(베기/번개/총/화살/발톱/출혈/강타)에 맞는 pixelfx 도트 애니메이션 시트를 재생합니다.
 func _spawn_hit_effect(is_crit: bool, atk_type: String = "slash") -> void:
-	var effect_holder := Node2D.new()
-	effect_holder.position = Vector2(size.x * 0.5, size.y * 0.45)
-	add_child(effect_holder)
-
-	var sheet_path := ""
-	var anim_dur := 0.38
-	var sp_scale := Vector2(1.2, 1.2)
-	var sp_mod := Color.WHITE
-
-	match atk_type:
-		"bleed":
-			sheet_path = "res://assets/sprites/vfx/bleeding/status/bleeding/bleeding.png"
-			anim_dur = 0.45
-			sp_scale = Vector2(1.35, 1.35)
-			sp_mod = UiKit.RED.lightened(0.15)
-		"claw":
-			sheet_path = "res://assets/sprites/vfx/claw_swipe/melee/claw-swipe/claw-swipe.png"
-			anim_dur = 0.38
-			sp_scale = Vector2(1.25, 1.25)
-			sp_mod = Color("e2c06d") if is_crit else Color("d95b4e")
-		"slam":
-			sheet_path = "res://assets/sprites/vfx/ground_slam/impacts/ground-slam/ground-slam.png"
-			anim_dur = 0.52
-			sp_scale = Vector2(1.0, 1.0)
-			sp_mod = Color("e2c06d")
-		"lightning", "magic", "holy":
-			# 마법사/성직자 시전 타격: lightning-strike 또는 zap-hit
-			sheet_path = "res://assets/sprites/vfx/lightning_strike/lightning/lightning-strike/lightning-strike.png" if is_crit else "res://assets/sprites/vfx/lightning_zap/lightning/zap-hit/zap-hit.png"
-			anim_dur = 0.55 if is_crit else 0.32
-			sp_scale = Vector2(1.1, 1.1)
-			sp_mod = Color("ffe6a8") if atk_type == "holy" else Color("cce8ff")
-			effect_holder.position.y = size.y * 0.38
-		"gun":
-			# 총술사 총: bullet-impact
-			sheet_path = "res://assets/sprites/vfx/bullet_impact/impacts/bullet-impact/bullet-impact.png"
-			anim_dur = 0.30
-			sp_scale = Vector2(1.3, 1.3)
-			sp_mod = Color("ffe088")
-		"arrow", "ranged":
-			# 궁수 화살: 관통 타격
-			sheet_path = "res://assets/sprites/vfx/sword_slash/melee/sword-slash/sword-slash.png"
-			anim_dur = 0.25
-			sp_mod = Color("70e8a0")
-		"claw":
-			# 수인 발톱/물기 타격: claw-swipe
-			sheet_path = "res://assets/sprites/vfx/claw_swipe/melee/claw-swipe/claw-swipe.png"
-			anim_dur = 0.40
-			sp_scale = Vector2(1.15, 1.15)
-			sp_mod = Color("e85848")
-		"bleed":
-			# 출혈 지속 피해 틱: bleeding
-			sheet_path = "res://assets/sprites/vfx/bleeding/status/bleeding/bleeding.png"
-			anim_dur = 0.45
-			sp_scale = Vector2(1.4, 1.4)
-			sp_mod = Color("d93838")
-		"slam":
-			# 베오울프 골드팽 2P 전열 전체 쓸기: ground-slam
-			sheet_path = "res://assets/sprites/vfx/ground_slam/impacts/ground-slam/ground-slam.png"
-			anim_dur = 0.55
-			sp_scale = Vector2(0.85, 0.85)
-			sp_mod = Color("f0b848")
-		_:
-			# 전사 베기/강타: double-slash / sword-slash
-			var heavy := is_crit or atk_type == "crush"
-			sheet_path = "res://assets/sprites/vfx/double_slash/melee/double-slash/double-slash.png" if heavy else "res://assets/sprites/vfx/sword_slash/melee/sword-slash/sword-slash.png"
-			anim_dur = 0.42
-			sp_mod = Color(1.0, 0.85, 0.35) if heavy else Color(1.0, 0.3, 0.3)
-
-	if sheet_path != "":
-		UiKit.spawn_pixelfx_oneshot(effect_holder, sheet_path, Vector2.ZERO, sp_scale, sp_mod)
-
-	var slash_line := Line2D.new()
-	slash_line.width = 6.0 if is_crit else 3.5
-	slash_line.default_color = Color("e8b848") if is_crit else Color("c83434")
-	slash_line.points = PackedVector2Array([Vector2(-32, -42), Vector2(32, 42)])
-	effect_holder.add_child(slash_line)
-	if is_crit:
-		var cross_line := Line2D.new()
-		cross_line.width = 4.0
-		cross_line.default_color = Color("f0d890")
-		cross_line.points = PackedVector2Array([Vector2(30, -36), Vector2(-30, 36)])
-		effect_holder.add_child(cross_line)
-
-	# 혈흔 파편 (단일 병렬 Tween으로 통합)
-	var blood_tw: Tween = create_tween().set_parallel(true) if is_inside_tree() else null
-	for i in range(12 if is_crit else 6):
-		var drop := Polygon2D.new()
-		drop.color = Color("ff1122") if (i % 2 == 0) else Color("b80818")
-		var ang := randf_range(-PI, PI)
-		var spd := randf_range(20.0, 60.0)
-		var target_offset := Vector2(cos(ang), sin(ang)) * spd
-		drop.polygon = PackedVector2Array([Vector2(-2, -2), Vector2(2, -2), Vector2(2, 2), Vector2(-2, 2)])
-		effect_holder.add_child(drop)
-		if blood_tw != null:
-			blood_tw.tween_property(drop, "position", target_offset, 0.22).set_trans(Tween.TRANS_QUAD)
-			blood_tw.tween_property(drop, "modulate:a", 0.0, 0.22)
-
-	if is_inside_tree():
-		var cleanup_tw := create_tween()
-		cleanup_tw.tween_interval(anim_dur)
-		cleanup_tw.tween_property(effect_holder, "modulate:a", 0.0, 0.10)
-		cleanup_tw.tween_callback(effect_holder.queue_free)
+	# One impact, emitted only after the real committed hit.
+	var kind := atk_type
+	if kind=="magic": kind="lightning"
+	if kind=="ranged": kind="arrow"
+	var local:=_breath_rig.get_global_transform().affine_inverse()*contact_world()
+	var fx:=_emit_ink(kind,Vector2.ZERO,0.42 if is_crit else 0.34,is_crit,true)
+	if fx!=null:
+		fx.reparent(_breath_rig,false)
+		fx.position=local
+		# The target-side mark faces the incoming side, remains attached during recoil.
 
 
-## 수인 고유 상태(광폭화·전쟁 포효·토템 소환) 전용 pixelfx 원샷 이펙트를 유닛 위치에 재생한다.
 func play_status_vfx(vfx_kind: String) -> void:
-	if not is_inside_tree():
-		return
-	var path := ""
-	var sc := Vector2(1.25, 1.25)
-	var mod := Color.WHITE
-	match vfx_kind:
-		"rage":
-			path = "res://assets/sprites/vfx/rage/status/rage/rage.png"
-			mod = Color("ff7840")
-		"summon":
-			path = "res://assets/sprites/vfx/summon_rise/spawn/summon-rise/summon-rise.png"
-			sc = Vector2(0.85, 0.85)
-			mod = Color("e2c06d")
-	if not path.is_empty():
-		UiKit.spawn_pixelfx_oneshot(self, path, Vector2(size.x * 0.5, size.y * 0.62), sc, mod)
+	play_support_motion(vfx_kind)
 
 
 ## 하위 호환
@@ -1379,7 +1556,7 @@ func _spawn_hit_slash_effect(is_crit: bool) -> void:
 
 ## 타격 효과음을 재생합니다. (크리티컬 / 일반)
 func _play_hit_sound(is_crit: bool) -> void:
-	if not is_inside_tree():
+	if not is_inside_tree() or DisplayServer.get_name() == "headless":
 		return
 
 	if _sfx_normal_stream == null and ResourceLoader.exists("res://assets/audio/hit_normal.wav"):
@@ -1398,7 +1575,7 @@ func _play_hit_sound(is_crit: bool) -> void:
 		player = AudioStreamPlayer.new()
 		get_tree().root.add_child(player)
 	player.stream = stream
-	player.pitch_scale = randf_range(0.96, 1.04) if not is_crit else randf_range(0.98, 1.02)
+	player.pitch_scale = 1.02 if is_crit else 1.0
 	player.volume_db = 2.0 if is_crit else 0.0
 	player.play()
 	if sfx_pool == null and not player.finished.is_connected(player.queue_free):
@@ -1407,41 +1584,18 @@ func _play_hit_sound(is_crit: bool) -> void:
 
 ## 유닛 사망 시 연출을 실행합니다.
 func _on_death() -> void:
-	is_dead = true
-	if _head_target_marker:
-		_head_target_marker.visible = false
-	if _head_turn_marker:
-		_head_turn_marker.visible = false
-	if _ground_active_aura:
-		_ground_active_aura.visible = false
-	if _ground_target_bracket:
-		_ground_target_bracket.visible = false
-	if _idle_tween and _idle_tween.is_valid():
-		_idle_tween.kill()
-	if _turn_halo_tween and _turn_halo_tween.is_valid():
-		_turn_halo_tween.kill()
-	if _target_halo_tween and _target_halo_tween.is_valid():
-		_target_halo_tween.kill()
-
-	if is_inside_tree():
-		var death_tween := create_tween().set_parallel(true)
-		death_tween.tween_property(self, "rotation_degrees", -22.0 if is_ally else 22.0, 0.38).set_trans(Tween.TRANS_QUAD)
-		death_tween.tween_property(self, "position:y", position.y + 14.0, 0.38).set_trans(Tween.TRANS_QUAD)
-		death_tween.tween_property(self, "modulate", Color(0.28, 0.26, 0.26, 0.35), 0.38)
-	else:
-		rotation_degrees = -22.0 if is_ally else 22.0
-		modulate = Color(0.28, 0.26, 0.26, 0.35)
+	is_dead=true
+	is_active_turn=false
+	is_valid_target=false
+	is_target_selected=false
+	_head_target_marker.hide();_head_turn_marker.hide()
+	_ground_active_aura.hide();_ground_target_bracket.hide()
+	if _status_box: _status_box.modulate=Color("a5a0a7")
+	_pose("fall",0.38)
 
 
-## 방어 태세 시 절제된 금속성 스틸/골드 펄스 연출을 재생한다.
 func play_defend_effect() -> void:
-	if not is_inside_tree():
-		return
-	var tw := create_tween()
-	tw.tween_property(self, "modulate", Color(1.15, 1.2, 1.35), 0.14)
-	tw.tween_property(self, "position:x", base_position.x - 6.0, 0.10)
-	tw.tween_property(self, "position:x", base_position.x, 0.14)
-	tw.parallel().tween_property(self, "modulate", Color.WHITE, 0.18)
+	play_support_motion("guard")
 
 
 ## 마우스 클릭 시 시그널 전달 (좌클릭: 선택/정보, 우클릭: 정보창 팝업)
@@ -1450,6 +1604,6 @@ func _gui_input(event: InputEvent) -> void:
 		return
 	if event is InputEventMouseButton and event.pressed:
 		if event.button_index == MOUSE_BUTTON_LEFT:
-			clicked.emit(self)
+			accept_event();clicked.emit(self)
 		elif event.button_index == MOUSE_BUTTON_RIGHT:
-			info_requested.emit(self)
+			accept_event();info_requested.emit(self)

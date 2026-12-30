@@ -51,12 +51,18 @@ func _ready() -> void:
 
 	# 메인 팝업 패널 (스케치 스타일)
 	var panel := UiKit.panel(UiKit.BG2, UiKit.BORDER2, 12)
-	panel.custom_minimum_size = Vector2(580, 460)
+	panel.custom_minimum_size = Vector2(580,460).min(get_viewport_rect().size-Vector2(28,28))
 	center.add_child(panel)
 
 	var main_vbox := VBoxContainer.new()
 	main_vbox.add_theme_constant_override("separation", 16)
-	panel.add_child(main_vbox)
+	var viewport_scroll:=ScrollContainer.new()
+	viewport_scroll.name="ArchiveScroll"
+	viewport_scroll.follow_focus=true
+	viewport_scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+	panel.add_child(viewport_scroll)
+	main_vbox.size_flags_horizontal=SIZE_EXPAND_FILL
+	viewport_scroll.add_child(main_vbox)
 
 	# 상단 헤더: 타이틀 + 닫기 버튼
 	var header := HBoxContainer.new()
@@ -125,7 +131,7 @@ func _build_slots() -> void:
 		# LD-01: 슬롯 이름 입력란
 		var edit := LineEdit.new()
 		edit.size_flags_horizontal = SIZE_EXPAND_FILL
-		edit.custom_minimum_size = Vector2(260, 40)
+		edit.custom_minimum_size = Vector2(clampf(get_viewport_rect().size.x-330,68,260),40)
 		edit.max_length = 20
 		edit.placeholder_text = "영지 이름을 입력하세요"
 		edit.add_theme_font_size_override("font_size", 15)
@@ -151,6 +157,7 @@ func _build_slots() -> void:
 
 		# 슬롯 부가 정보 라벨 (날짜, 진행 일자, 골드)
 		var info_lbl := UiKit.label("", 12, UiKit.TEXT3)
+		info_lbl.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 		card_vbox.add_child(info_lbl)
 		_slot_info_labels.append(info_lbl)
 
@@ -176,6 +183,12 @@ func refresh_slots() -> void:
 			v_btn.disabled = true
 			x_btn.disabled = true
 			info_lbl.text = "저장된 기록이 없습니다. 메인 화면의 '새 게임'으로 시작할 수 있습니다."
+		elif meta.get("unreadable", false):
+			edit.text = "복구할 수 없는 슬롯"
+			edit.editable = false
+			v_btn.disabled = true
+			x_btn.disabled = false
+			info_lbl.text = "저장본과 이전 기록이 모두 손상되었습니다. 삭제하기 전 원본 파일을 보존하세요."
 		else:
 			# 저장 데이터가 있는 상태
 			edit.text = str(meta.get("name", "이름 없는 영지"))
@@ -186,28 +199,53 @@ func refresh_slots() -> void:
 			info_lbl.text = "제 %d대 · %d일차  |  보유 금화: %dG  |  용병단: %d명  |  저장: %s" % [
 				int(meta.get("generation_number", 1)), int(meta.get("day", 1)), int(meta.get("gold", 0)), int(meta.get("roster_count", 0)), str(meta.get("saved_at", ""))
 			]
+			if meta.get("recovered",false):
+				info_lbl.text += "\n이전 정상 기록 복구 가능 · 최근 진행 일부가 없을 수 있습니다."
+				info_lbl.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 
 
 ## ✓ 버튼 클릭 시: 이름 검증 및 저장 후 해당 슬롯 데이터 로드
 func _on_v_pressed(slot_idx: int) -> void:
 	var sm = _save_manager
-	var gs = _game_state
 	var edit := _slot_edits[slot_idx - 1]
 	var new_name := edit.text.strip_edges()
 	if new_name.is_empty():
 		new_name = "영주 #%d" % slot_idx
 
-	# 이름 변경 반영
-	if sm != null:
-		sm.update_slot_name(slot_idx, new_name)
-
-	# 슬롯 데이터 로드
+	# Load the selected slot before name mutation. A backup recovery must
+	# be visible even if the user has also changed the displayed slot name.
 	if sm != null and sm.load_slot(slot_idx):
-		game_started.emit()
-		var scene_path = gs.SCENE_ESTATE if gs != null else "res://scenes/estate/estate.tscn"
-		get_tree().change_scene_to_file(scene_path)
+		if sm.last_recovery_slot == slot_idx:
+			var alert := AcceptDialog.new()
+			alert.title = "이전 저장 기록 복구"
+			alert.dialog_text = "최근 저장본을 읽지 못했습니다. 이전 정상 기록(%s)으로 이어서 진행합니다. 최근 진행 일부가 줄어들 수 있습니다." % str(sm.last_recovery_date)
+			alert.dialog_autowrap = true
+			alert.exclusive = true
+			add_child(alert)
+			alert.confirmed.connect(func():
+				alert.queue_free()
+				_open_loaded_slot(slot_idx, new_name)
+			)
+			# The modal must require acknowledgment rather than silently dismiss.
+			alert.close_requested.connect(func(): alert.popup_centered())
+			alert.popup_centered(Vector2i(480, 200))
+		else:
+			_open_loaded_slot(slot_idx, new_name)
 	else:
-		_show_alert("오류", "데이터를 불러오는 데 실패했습니다.")
+		_show_alert("오류", "데이터를 불러오는 데 실패했습니다. 기존 저장 기록은 변경하지 않았습니다.")
+
+
+func _open_loaded_slot(slot_idx: int, display_name: String) -> void:
+	var sm = _save_manager
+	var gs = _game_state
+	if sm == null or gs == null or sm.current_slot_index != slot_idx:
+		_show_alert("슬롯 변경", "선택한 기록을 다시 불러오세요.")
+		return
+	# Name edits are a separate transaction. If storage is unavailable, the
+	# successfully restored game can still be used with its previous name.
+	sm.update_slot_name(slot_idx, display_name)
+	game_started.emit()
+	get_tree().change_scene_to_file(gs.resume_scene_path())
 
 
 ## ✗ 버튼 클릭 시: 삭제 확인 팝업 표시

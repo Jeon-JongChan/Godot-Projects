@@ -27,7 +27,7 @@ func populate(vbox: VBoxContainer) -> void:
 	var iv: VBoxContainer = ui["right"]
 
 	rv.add_child(UiKit.merc_roster_list(ready_mercs, {
-		"empty_text": "훈련 가능한 대기 영웅이 없습니다.",
+		"empty_text": "훈련 가능한 대기 용병이 없습니다.",
 		"selected_merc": target_m,
 		"card_opts_fn": func(m: Mercenary, _idx: int) -> Dictionary:
 			var is_sel := (m == target_m)
@@ -40,6 +40,7 @@ func populate(vbox: VBoxContainer) -> void:
 			},
 		"on_click": func(cur_m: Mercenary):
 			_selected_training_merc = cur_m
+			desk_beat("train")
 			rebuild(),
 	}))
 
@@ -47,7 +48,7 @@ func populate(vbox: VBoxContainer) -> void:
 
 	var regv := UiKit.modal_summary_card(center_col, "🎯 전술 연병장 수련 성과 지표 (Lv.%d)" % tr_lv)
 	regv.add_child(UiKit.label("• 실전 모의 훈련 1회당: 레벨 +1 상승, 최대 체력 +%d, 공격력 +%d 성장!" % [hp_gain, atk_gain], 11, UiKit.GREEN))
-	regv.add_child(UiKit.label("• 영웅의 기본 전투 기량을 높여 고난도 던전의 강력한 몬스터를 제압할 수 있습니다.", 11, UiKit.TEXT2))
+	regv.add_child(UiKit.label("• 용병의 기본 전투 기량을 높여 고난도 던전의 강력한 몬스터를 제압할 수 있습니다.", 11, UiKit.TEXT2))
 
 	if target_m != null:
 		var train_cmd := EstateCommand.for_merc("train", target_m)

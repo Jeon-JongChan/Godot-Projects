@@ -137,83 +137,13 @@ static func training_gains(tlv: int = -1) -> Dictionary:
 	}
 
 
-## 대장간 장비 슬롯 제련 명세(현재·다음 레벨, 성공률, 요구 재료, 실행 가능 여부)를 단일 규칙으로 계산한다.
+## 구형 호출 이름 유지. 비용 없는 레벨 우회 경로를 두지 않는다.
+const FORGE := preload("res://scripts/core/forge_rules.gd")
 static func forge_slot_spec(m: Mercenary, slot: String) -> Dictionary:
-	var cur_lv: int = 1
-	var slot_kr := "무기"
-	var canon_slot := "weapon"
-	match slot:
-		"weapon":
-			cur_lv = m.weapon_level if m != null else 1
-			slot_kr = "무기"
-			canon_slot = "weapon"
-		"armor":
-			cur_lv = m.armor_level if m != null else 1
-			slot_kr = "갑옷"
-			canon_slot = "armor"
-		"helmet":
-			cur_lv = m.helmet_level if m != null else 1
-			slot_kr = "투구"
-			canon_slot = "helmet"
-		"ring", "accessory":
-			cur_lv = m.ring_level if m != null else 1
-			slot_kr = "장신구"
-			canon_slot = "accessory"
+	return FORGE.quote(m, slot)
 
-	var success_rate := clampi(85 - (cur_lv - 1) * 7, 40, 95)
-	var req_ore := 10 + (cur_lv - 1) * 5
-	var req_mana := 1 if cur_lv >= 2 else 0
-	if cur_lv >= 4:
-		req_mana = 2
-	var req_gold := 300 + (cur_lv - 1) * 150
-	var has_ore := GameState.iron_ore >= req_ore
-	var has_mana := GameState.manastone >= req_mana
-	var has_gold := GameState.gold >= req_gold
-	return {
-		"slot": canon_slot,
-		"slot_name": slot_kr,
-		"cur_lv": cur_lv,
-		"next_lv": cur_lv + 1,
-		"success_rate": success_rate,
-		"req_ore": req_ore,
-		"req_mana": req_mana,
-		"req_gold": req_gold,
-		"has_ore": has_ore,
-		"has_mana": has_mana,
-		"has_gold": has_gold,
-		"can_forge": m != null and has_ore and has_mana and has_gold,
-	}
-
-
-## 대장간 제련 성공 시 용병의 해당 슬롯 레벨과 기본 스탯 보너스를 적용하고 결과를 반환한다.
 static func apply_forge_stat_bonus(m: Mercenary, slot: String) -> Dictionary:
-	if m == null:
-		return {}
-	var new_lv := 1
-	var slot_kr := "무기"
-	match slot:
-		"weapon":
-			m.weapon_level += 1
-			m.attack += 2
-			new_lv = m.weapon_level
-			slot_kr = "무기"
-		"armor":
-			m.armor_level += 1
-			m.max_hp += 8
-			m.hp = mini(m.hp + 8, m.max_hp)
-			new_lv = m.armor_level
-			slot_kr = "갑옷"
-		"helmet":
-			m.helmet_level += 1
-			m.max_hp += 5
-			new_lv = m.helmet_level
-			slot_kr = "투구"
-		"ring", "accessory":
-			m.ring_level += 1
-			m.attack += 1
-			new_lv = m.ring_level
-			slot_kr = "장신구"
-	return {"slot_name": slot_kr, "new_lv": new_lv}
+	return FORGE.apply(m, slot)
 
 
 ## 대상 없는 건물 행동 목록 (건물 유형별)
@@ -276,7 +206,7 @@ static func catalog(building_type: String) -> Array[EstateCommand]:
 			var gain := 8 + mlv * 2
 			var eff_gain := _corrupt_recovery_amount(gain)
 			var corrupt_tag := "\n[타락한 영주: 회복량 -50%]" if GameState.brand_stacks >= 6 else ""
-			out.append(EstateCommand.new("honor", "🕯️ 영령 추모 헌화 의식", "영지를 위해 싸운 영웅들을 기리며 민심을 +%d%% 회복하고 해소가능 스트레스를 %d 완화합니다.%s" % [eff_gain, eff_gain, corrupt_tag],
+			out.append(EstateCommand.new("honor", "🕯️ 영령 추모 헌화 의식", "영지를 위해 싸운 용병들을 기리며 민심을 +%d%% 회복하고 해소가능 스트레스를 %d 완화합니다.%s" % [eff_gain, eff_gain, corrupt_tag],
 				{"gold": 50}, {"morale": gain, "stress": -gain},
 				"영령 추모 헌화 의식을 거행하여 민심이 +%d%% 오르고 스트레스가 %d 감소했습니다!" % [eff_gain, eff_gain]))
 	return out

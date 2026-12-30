@@ -1,7 +1,7 @@
 class_name VillageVisuals
 extends RefCounted
 
-## 클래시 오브 클랜 / 다키스트 던전 스타일의 2.5D 마을 지형, 건물 외관, 내부 일러스트, 영웅 초상화를
+## 클래시 오브 클랜 / 다키스트 던전 스타일의 2.5D 마을 지형, 건물 외관, 내부 일러스트, 용병 초상화를
 ## 절차적 벡터/폴리곤 드로잉(CanvasItem._draw)으로 렌더링하는 시각 컴포넌트 모음.
 
 
@@ -19,6 +19,7 @@ static func pixelfx_frame_rect(t: float, fps: float, total_frames: int, columns:
 class VillageTerrainCanvas extends Control:
 	var anim_time: float = 0.0
 	var building_defs: Array[Dictionary] = []
+	var separate_backdrop := false
 	static var _estate_bg_tex: Texture2D = null
 	static var _road_tex: Texture2D = null
 	static var _torch_tex: Texture2D = null
@@ -40,12 +41,14 @@ class VillageTerrainCanvas extends Control:
 		var h := size.y
 
 		# 고화질 도트풍 마을 배경 및 조약돌 도로 텍스처 지연 로드
-		if _estate_bg_tex == null and ResourceLoader.exists("res://assets/sprites/textures/village_estate_bg.png"):
+		if not separate_backdrop and _estate_bg_tex == null and ResourceLoader.exists("res://assets/sprites/textures/village_estate_bg.png"):
 			_estate_bg_tex = load("res://assets/sprites/textures/village_estate_bg.png")
 		if _road_tex == null and ResourceLoader.exists("res://assets/sprites/textures/village_cobblestone_road.png"):
 			_road_tex = load("res://assets/sprites/textures/village_cobblestone_road.png")
 
-		if _estate_bg_tex != null:
+		if separate_backdrop:
+			draw_rect(Rect2(0, 0, w, h),Color(0.05,0.04,0.06,0.25))
+		elif _estate_bg_tex != null:
 			# 2500x720 광폭 월드를 좌우 심리스 미러링으로 렌더링 (gl_compatibility 음수 Rect 폭 컬링 방지용 Transform2D 반전 적용)
 			var half_w := w * 0.5
 			draw_texture_rect(_estate_bg_tex, Rect2(0.0, 0.0, half_w, h), false)
@@ -97,7 +100,7 @@ class VillageTerrainCanvas extends Control:
 		for lp in lamp_positions:
 			_draw_street_lantern(lp)
 
-		# 영웅숙소 앞마당 & 중앙 광장 pixelfx 모닥불 루프 애니메이션 (JSON 규격 통합 슬라이싱)
+		# 용병숙소 앞마당 & 중앙 광장 pixelfx 모닥불 루프 애니메이션 (JSON 규격 통합 슬라이싱)
 		for cpos in [Vector2(585, 305), Vector2(1000, 312)]:
 			_draw_ellipse(cpos + Vector2(0, 6), Vector2(30, 12), Color(1.0, 0.55, 0.15, 0.24))
 			UiKit.draw_pixelfx_frame(self, "res://assets/sprites/vfx/campfire/fire/campfire/campfire.png", Rect2(cpos.x - 32, cpos.y - 56, 64, 64), anim_time, 0, Color(1.0, 0.95, 0.85, 0.92))
@@ -275,6 +278,15 @@ class VillageBuildingCanvas extends Control:
 			elif bid == "blacksmith":
 				var pulse := 0.22 + 0.12 * sin(anim_time * 7.0)
 				draw_circle(Vector2(draw_x + draw_w * 0.65, draw_y + draw_h * 0.64), 24.0, Color(1.0, 0.42, 0.1, pulse))
+				# Chimney mouth measured on the blacksmith illustration, not on its clickable rect.
+				var chimney:=Vector2(draw_x+draw_w*.71,draw_y+draw_h*.106)
+				for puff in 7:
+					var age:=fposmod(anim_time*.23+puff/7.0,1.0)
+					var lift:=pow(age,.83)
+					var drift:=Vector2(-8*lift+sin(age*4+puff*.5)*3*lift,-41*lift)
+					var soot:=Color("34343a",.25*sin(PI*age))
+					draw_circle(chimney+drift,1.4+6.4*age,soot)
+
 			return
 
 		match btype:
@@ -369,7 +381,7 @@ class VillageBuildingCanvas extends Control:
 			Vector2(cx - 72, base_y - 93), Vector2(cx - 48, base_y - 87 + wave), Vector2(cx - 72, base_y - 78)
 		]), Color("c03830"))
 
-	## 2. 영웅숙소 (2층 석조/목조 여관 & 굴뚝 연기 & 모닥불)
+	## 2. 용병숙소 (2층 석조/목조 여관 & 굴뚝 연기 & 모닥불)
 	func _draw_lodge_building(w: float, h: float) -> void:
 		var cx := w * 0.5
 		var base_y := h - 22.0
@@ -691,6 +703,7 @@ class VillageBuildingCanvas extends Control:
 
 ## 대형 팝업 좌측에 표시되는 건물 내부 도트 일러스트 및 NPC 쇼케이스 캔버스
 class BuildingInteriorCanvas extends Control:
+	const Cast := preload("res://scripts/presentation/facility_company.gd")
 	var btype: String = "guild"
 	var anim_time: float = 0.0
 	static var _int_bg_cache: Dictionary = {}
@@ -702,6 +715,7 @@ class BuildingInteriorCanvas extends Control:
 
 	## [업데이트 메서드] 팝업이 열려 있을 때만 상위 월드 루프가 호출한다.
 	func update_tick(delta: float) -> void:
+		if Cast.reduced():return
 		anim_time += delta
 		queue_redraw()
 
@@ -732,27 +746,7 @@ class BuildingInteriorCanvas extends Control:
 			var mood_pulse := 0.14 + 0.05 * sin(anim_time * 2.6)
 			draw_circle(Vector2(w * 0.35, h * 0.42), minf(w, h) * 0.42, Color(mood_col.r, mood_col.g, mood_col.b, mood_pulse))
 
-			# 2. 건물별 담당 NPC 도트 스프라이트 렌더링 (발밑 그림자 + 호흡 스케일 + 상하 바운스)
-			var npc_path := "res://assets/sprites/npc/npc_%s.png" % btype
-			var npc_tex: Texture2D = null
-			if _npc_cache.has(npc_path):
-				npc_tex = _npc_cache[npc_path]
-			elif ResourceLoader.exists(npc_path):
-				npc_tex = load(npc_path)
-				_npc_cache[npc_path] = npc_tex
-
-			if npc_tex != null:
-				var breath := 1.0 + sin(anim_time * 2.8) * 0.012
-				var target_h := h * 0.88 * breath
-				var scale_ratio := target_h / maxf(1.0, float(npc_tex.get_height()))
-				var nw := float(npc_tex.get_width()) * scale_ratio
-				var nh := target_h
-				var bob := sin(anim_time * 2.8) * 2.0
-				var nx := w - nw - 14.0
-				var ny := (h - 6.0) - nh + bob
-				# 발밑 접촉 그림자 타원
-				_draw_interior_ellipse(Vector2(nx + nw * 0.5, h - 8.0), Vector2(nw * 0.34, 8.0), Color(0, 0, 0, 0.45))
-				draw_texture_rect(npc_tex, Rect2(nx, ny, nw, nh), false)
+			# The live FacilityActor child animates the original portrait; do not double-draw.
 
 			# 실내 빛줄기 속을 부유하는 미세 먼지 입자 (8개)
 			for m_idx in range(8):
@@ -1094,6 +1088,7 @@ class EquipmentIconCanvas extends Control:
 
 ## 대장간 팝업 내부의 타오르는 용광로, 모루, 4단계 드워프 애니메이션 및 모루질 불꽃 이펙트 캔버스
 class BlacksmithInteriorCanvas extends Control:
+	const Cast := preload("res://scripts/presentation/facility_company.gd")
 	enum DwarfState { IDLE, HAMMERING, SUCCESS, FAIL }
 
 	var current_state: DwarfState = DwarfState.IDLE:
@@ -1109,8 +1104,17 @@ class BlacksmithInteriorCanvas extends Control:
 	static var _brazier_tex: Texture2D = null
 	static var _npc_tex: Texture2D = null
 
+	func _sync_motion_preference(still: bool) -> void:
+		set_process(not still)
+		if still:
+			sparks.clear()
+			hammer_strike_t = 0.0
+			flash_alpha = 0.0
+			queue_redraw()
+
 	func _ready() -> void:
-		set_process(true)
+		add_to_group("eradel_motion_clients")
+		_sync_motion_preference(UiKit.still_motion)
 		texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 		if _bg_tex == null and ResourceLoader.exists("res://assets/sprites/ui/blacksmith_interior_bg.png"):
 			_bg_tex = load("res://assets/sprites/ui/blacksmith_interior_bg.png")
@@ -1120,6 +1124,7 @@ class BlacksmithInteriorCanvas extends Control:
 			_npc_tex = load("res://assets/sprites/npc/npc_blacksmith.png")
 
 	func _process(delta: float) -> void:
+		if Cast.reduced():return
 		anim_time += delta
 		if flash_alpha > 0.0:
 			flash_alpha = maxf(0.0, flash_alpha - delta * 3.5)
@@ -1141,11 +1146,14 @@ class BlacksmithInteriorCanvas extends Control:
 
 	## 모루질 타격 시 호출되어 모루 타격 모션, 섬광 및 24개의 불꽃 스파크를 방출한다.
 	func trigger_hammer_strike() -> void:
-		flash_alpha = 0.85
+		if UiKit.still_motion:
+			queue_redraw()
+			return
+		flash_alpha = 0.20
 		hammer_strike_t = 1.0
 		# 모루 위치 (중앙 약간 좌측 Vector2(210, 185))
 		var anvil_pos := Vector2(210, 185)
-		for k in range(24):
+		for k in range(mini(16, maxi(0, 32 - sparks.size()))):
 			var angle := randf_range(-PI * 0.85, -PI * 0.15)
 			var spd := randf_range(90.0, 320.0)
 			sparks.append({
@@ -1169,36 +1177,7 @@ class BlacksmithInteriorCanvas extends Control:
 			# 2. 화덕 위 pixelfx brazier 불꽃 애니메이션 가미
 			UiKit.draw_pixelfx_frame(self, "res://assets/sprites/vfx/brazier/fire/brazier/brazier.png", Rect2(w * 0.44, h * 0.22, 120, 136), anim_time, 0, Color(1, 0.9, 0.8, 0.85))
 
-			# 3. 고딕 대장장이 장인 NPC 스프라이트 렌더링
-			if _npc_tex != null:
-				var npc_w := h * 0.65
-				var npc_h := h * 0.85
-				var npc_x := w * 0.52
-				var npc_y := h * 0.15
-
-				# 타격 또는 상태별 애니메이션 오프셋
-				var bob_y := 0.0
-				var npc_mod := Color.WHITE
-				match current_state:
-					DwarfState.IDLE:
-						bob_y = sin(anim_time * 2.5) * 2.0
-					DwarfState.HAMMERING:
-						bob_y = hammer_strike_t * 14.0 # 망치 강타 반동
-						npc_mod = Color("ffddaa")
-					DwarfState.SUCCESS:
-						npc_mod = Color("ffe57f")
-						# 황금 아우라
-						draw_circle(Vector2(npc_x + npc_w * 0.5, npc_y + npc_h * 0.5), npc_w * 0.45, Color(0.96, 0.84, 0.32, 0.15 + 0.08 * sin(anim_time * 6.0)))
-					DwarfState.FAIL:
-						npc_mod = Color("8c949e")
-
-				draw_texture_rect(_npc_tex, Rect2(npc_x, npc_y + bob_y, npc_w, npc_h), false, npc_mod)
-			else:
-				# 폴백 드워프 캐릭터
-				var floor_y := h * 0.72
-				var a_x := w * 0.45
-				var a_y := floor_y - 20.0
-				_draw_dwarf_character(w, h, a_x + 55.0, a_y - 20.0)
+			# The workshop actor uses the actual blacksmith texture and committed outcome.
 
 			# 4. 모루질 실시간 스파크 렌더링
 			for s in sparks:

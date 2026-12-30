@@ -39,6 +39,8 @@ static var _pixelfx_meta_cache := {}
 static var _atmosphere_shader: Shader = null
 static var _ui_sfx_cache: Dictionary = {}
 static var _is_transitioning: bool = false
+## Set once when options change. Draw/process loops need no root lookup.
+static var still_motion: bool = false
 
 
 ## 앱/테스트 종료 시 정적 스타일·텍스처·셰이더·오디오 캐시를 해제해 RID/Resource 누수를 방지한다.
@@ -118,6 +120,10 @@ static func panel(bg: Color = BG2, border: Color = BORDER, radius: int = 10) -> 
 static func label(text: String, size: int = 14, color: Color = TEXT) -> Label:
 	var l := Label.new()
 	l.text = text
+	# 긴 설명·상태 문구만 부모 폭 안에서 줄바꿈한다. 숫자/제목 칩의 최소 폭은 유지.
+	if text.length() > 28 or "\n" in text:
+		l.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+		l.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	l.add_theme_font_size_override("font_size", size)
 	l.add_theme_color_override("font_color", color)
 	return l
@@ -140,7 +146,8 @@ static func button(text: String, accent: Color = GOLD) -> Button:
 	b.add_theme_stylebox_override("hover", style_texture(UI_BTN_HOVER, 14, 14, 8))
 	b.add_theme_stylebox_override("pressed", style_texture(UI_BTN_PRESSED, 14, 14, 8))
 	b.add_theme_stylebox_override("disabled", style_texture(UI_BTN_NORMAL, 14, 14, 8, Color(0.55, 0.55, 0.55, 0.85)))
-	b.focus_mode = Control.FOCUS_NONE
+	b.focus_mode = Control.FOCUS_ALL
+	b.add_theme_stylebox_override("focus",style(Color.TRANSPARENT,GOLD2,3,2,0,0))
 	_attach_button_juice(b)
 	return b
 
@@ -170,7 +177,8 @@ static func gothic_button(text: String, accent: Color = GOLD) -> Button:
 	b.add_theme_stylebox_override("hover", style_texture(UI_BTN_HOVER, 14, 16, 8, hover_tint))
 	b.add_theme_stylebox_override("pressed", style_texture(UI_BTN_PRESSED, 14, 16, 8))
 	b.add_theme_stylebox_override("disabled", style_texture(UI_BTN_NORMAL, 14, 16, 8, Color(0.5, 0.5, 0.5, 0.8)))
-	b.focus_mode = Control.FOCUS_NONE
+	b.focus_mode = Control.FOCUS_ALL
+	b.add_theme_stylebox_override("focus",style(Color.TRANSPARENT,GOLD2,3,2,0,0))
 	_attach_button_juice(b)
 	return b
 
@@ -388,6 +396,9 @@ static func _attach_button_juice(b: Button) -> void:
 			var prev: Variant = b.get_meta("_ui_juice_tw")
 			if prev is Tween and (prev as Tween).is_valid():
 				(prev as Tween).kill()
+		if still_motion:
+			b.self_modulate = target
+			return
 		var tw := b.create_tween()
 		b.set_meta("_ui_juice_tw", tw)
 		tw.tween_property(b, "self_modulate", target, dur)
@@ -421,7 +432,7 @@ static func transition_to_scene(host: Node, scene_path: String, dur: float = 0.2
 	var tree := host.get_tree()
 	if tree == null:
 		return
-	if DisplayServer.get_name() == "headless":
+	if still_motion or DisplayServer.get_name() == "headless":
 		tree.change_scene_to_file(scene_path)
 		return
 	if _is_transitioning:
@@ -451,7 +462,7 @@ static func transition_to_scene(host: Node, scene_path: String, dur: float = 0.2
 
 ## 모달 카드에 부드러운 페이드인 팝인 연출을 적용한다 (헤드리스 환경에서는 즉시 표시).
 static func animate_modal_in(card: Control, dur: float = 0.16) -> void:
-	if card == null or not is_instance_valid(card) or DisplayServer.get_name() == "headless":
+	if card == null or not is_instance_valid(card) or still_motion or DisplayServer.get_name() == "headless":
 		return
 	card.modulate.a = 0.0
 	var tw := card.create_tween()
@@ -460,7 +471,7 @@ static func animate_modal_in(card: Control, dur: float = 0.16) -> void:
 
 ## 결과/결산/타이틀 카드들을 순차 스태거 페이드인으로 등장시킨다 (헤드리스 환경에서는 즉시 표시).
 static func animate_stagger_in(nodes: Array, step_delay: float = 0.08, dur: float = 0.22) -> void:
-	if DisplayServer.get_name() == "headless":
+	if still_motion or DisplayServer.get_name() == "headless":
 		return
 	for i in range(nodes.size()):
 		var n: Variant = nodes[i]
@@ -524,7 +535,7 @@ static func _get_ui_sfx_stream(kind: String) -> AudioStreamWAV:
 
 ## 마우스 입력을 가로채지 않는(MOUSE_FILTER_IGNORE) 고딕 비네팅·횃불 온기 포스트프로세싱 오버레이를 생성해 부착한다.
 static func attach_gothic_atmosphere(host: Node, intensity: float = 0.42, warmth: float = 0.14, danger: float = 0.0) -> ColorRect:
-	var rect := ColorRect.new()
+	var rect := preload("res://scripts/presentation/atmosphere_plate.gd").new()
 	rect.name = "GothicAtmosphereOverlay"
 	rect.set_anchors_preset(Control.PRESET_FULL_RECT)
 	rect.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -538,6 +549,8 @@ static func attach_gothic_atmosphere(host: Node, intensity: float = 0.42, warmth
 		mat.set_shader_parameter("vignette_intensity", intensity)
 		mat.set_shader_parameter("torch_warmth", warmth)
 		mat.set_shader_parameter("danger_pulse", danger)
+		mat.set_shader_parameter("ink_flash", 0.0)
+		mat.set_shader_parameter("boss_phase2", 0.0)
 		rect.material = mat
 
 	if host != null:
@@ -634,7 +647,7 @@ static func draw_pixelfx_frame(canvas: CanvasItem, sheet_path: String, dst_rect:
 
 ## pixelfx 다중 행/열 스프라이트 시트를 JSON 메타데이터 기반으로 재생한 뒤 자동 해제하는 원샷 Sprite2D 를 스폰한다.
 static func spawn_pixelfx_oneshot(parent: Node, sheet_path: String, local_pos: Vector2, scale_vec: Vector2 = Vector2.ONE, tint: Color = Color.WHITE) -> Sprite2D:
-	if parent == null:
+	if parent == null or still_motion:
 		return null
 	var tex := get_cached_texture(sheet_path)
 	if tex == null:
@@ -843,7 +856,8 @@ static func merc_roster_list(mercs: Array, opts: Dictionary = {}) -> ScrollConta
 
 ## 3단 고딕 대형 건물 모달 스캐폴드(좌측 로스터/카탈로그 · 중앙 전경/요약 · 우측 상세/액션)를 조립해 슬롯 딕셔너리를 반환한다.
 static func three_column_modal(parent: Control, left_title: String, right_title: String, opts: Dictionary = {}) -> Dictionary:
-	var main_h := HBoxContainer.new()
+	var compact := bool(parent.get_meta("compact_layout",false)) if parent!=null else false
+	var main_h:BoxContainer = VBoxContainer.new() if compact else HBoxContainer.new()
 	main_h.add_theme_constant_override("separation", int(opts.get("col_separation", 12)))
 	main_h.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	main_h.size_flags_vertical = Control.SIZE_EXPAND_FILL
@@ -852,8 +866,9 @@ static func three_column_modal(parent: Control, left_title: String, right_title:
 
 	# [1. 좌측 컬럼]
 	var left_col := VBoxContainer.new()
-	left_col.custom_minimum_size = Vector2(int(opts.get("left_width", 260)), 0)
+	left_col.custom_minimum_size = Vector2(0 if compact else int(opts.get("left_width", 260)), 0)
 	left_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	if compact: left_col.custom_minimum_size.y=145
 	left_col.add_theme_constant_override("separation", 8)
 	main_h.add_child(left_col)
 
@@ -875,7 +890,7 @@ static func three_column_modal(parent: Control, left_title: String, right_title:
 
 	# [3. 우측 컬럼]
 	var right_col := VBoxContainer.new()
-	right_col.custom_minimum_size = Vector2(int(opts.get("right_width", 300)), 0)
+	right_col.custom_minimum_size = Vector2(0 if compact else int(opts.get("right_width", 300)), 0)
 	right_col.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	right_col.add_theme_constant_override("separation", 8)
 	main_h.add_child(right_col)

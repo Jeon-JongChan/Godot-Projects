@@ -8,7 +8,7 @@ extends RefCounted
 const DEFS: Array[Dictionary] = [
 	{"id": "mercenary_outpost", "name": "용병모집소", "icon": "📜", "rect": Rect2(75, 210, 220, 168),
 		"tag": "모험가 길드 · 용병 영입", "effect_desc": "레벨당 턴당 모집 가능 인원 +2 (기본 5명) 및 신규 용병 최대 체력 +5", "type": "guild"},
-	{"id": "hero_lodge", "name": "영웅숙소", "icon": "🛏️", "rect": Rect2(345, 95, 225, 168),
+	{"id": "hero_lodge", "name": "용병숙소", "icon": "🛏️", "rect": Rect2(345, 95, 225, 168),
 		"tag": "용병 숙소 · 원정대 편성", "effect_desc": "레벨당 최대 용병 수용 정원 +4 (기본 8명) 및 원정 귀환 시 일일 스트레스 자연 감소 +1", "type": "lodge"},
 	{"id": "sanatorium", "name": "치료소", "icon": "⚕️", "rect": Rect2(345, 370, 225, 168),
 		"tag": "성당 진료소 · 부상 및 스트레스 치유", "effect_desc": "레벨당 회복실·처치실 동시 수용 침대 +1 (초기 1 → 최대 5슬롯)", "type": "treatment"},
@@ -33,7 +33,7 @@ const DEFS: Array[Dictionary] = [
 ## 구버전 건물 이름 ↔ 신규 이름. 증축 시 양쪽 레벨을 함께 맞춘다 (구 씬·세이브 호환).
 const ALIASES := {
 	"용병모집소": "모험가 길드", "모험가 길드": "용병모집소",
-	"영웅숙소": "주점", "주점": "영웅숙소",
+	"용병숙소": "주점", "주점": "용병숙소",
 	"영주저택": "영주 저택", "영주 저택": "영주저택",
 	"마법사학회": "마탑", "마탑": "마법사학회",
 }
@@ -62,7 +62,7 @@ static func by_type(t: String) -> Dictionary:
 
 ## 이름, 구버전 별칭, id, 또는 type 으로 건물 정의 딕셔너리를 조회한다.
 static func by_name_or_alias(name_or_type: String) -> Dictionary:
-	var target := name_or_type
+	var target := "용병숙소" if name_or_type == "영웅숙소" else name_or_type # retired input alias only
 	var alt: String = str(ALIASES.get(target, ""))
 	for d in DEFS:
 		if d.name == target or d.id == target or d.type == target or (alt != "" and d.name == alt):

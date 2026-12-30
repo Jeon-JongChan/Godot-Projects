@@ -2,6 +2,49 @@
 class_name DungeonTopBar
 extends RefCounted
 
+## The helper owns no Callable to itself. Keep only non-owning scene controls.
+var _fit_quest:Control
+var _fit_left:Control
+var _fit_right:Control
+var _fit_row:HBoxContainer
+var _fit_torch:Control
+var _signal_title: Label
+var _signal_copy: VBoxContainer
+var _seal
+var signal_kind := "map"
+var _field_title := "탐사 · 통로 선택"
+var _round_copy := ""
+var _compact_status := false
+
+func set_field_signal(kind: String, title: String) -> void:
+	_field_title = title
+	signal_kind = kind
+	_update_round_copy()
+	if is_instance_valid(_seal):
+		_seal.show_mark(kind)
+		_seal.accessibility_name = title
+	if is_instance_valid(_signal_title):
+		_signal_title.text = title
+
+
+func set_layout_width(w:float) -> void:
+	if not is_instance_valid(_fit_row):return
+	var small:=w<1040
+	_fit_quest.visible=true
+	_compact_status=w<720
+	_update_round_copy()
+	_signal_copy.visible=not _compact_status
+	_signal_copy.custom_minimum_size.x=clampf(w*0.25,145,330)
+	_seal.custom_minimum_size.x = 40
+	_fit_quest.tooltip_text = _signal_title.text + "\n" + _quest_progress_label.text
+	_fit_left.custom_minimum_size.x=5 if small else 16
+	_fit_right.custom_minimum_size.x=5 if small else 16
+	_fit_row.add_theme_constant_override("separation",4 if small else 16)
+	_fit_torch.custom_minimum_size.x=clampf(w*0.32,100,175) if small else 280.0
+	_round_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_round_label.custom_minimum_size.x=clampf(w*0.36,96,330)
+	_round_label.horizontal_alignment=HORIZONTAL_ALIGNMENT_RIGHT
+
 var _torchlight: int = 85
 var _torch_bar: ProgressBar
 var _torch_value_label: Label
@@ -24,14 +67,19 @@ func update_torchlight(value: int) -> void:
 
 ## 우측 라운드/구역 라벨 텍스트를 설정합니다.
 func set_round_text(text: String) -> void:
+	_round_copy = text
+	_update_round_copy()
+
+func _update_round_copy() -> void:
 	if _round_label != null:
-		_round_label.text = text
+		_round_label.text = _field_title + "\n" + _round_copy if _compact_status else _round_copy
 
 
 ## 좌측 퀘스트 진행 라벨 텍스트를 설정합니다.
 func set_quest_text(text: String) -> void:
 	if _quest_progress_label != null:
 		_quest_progress_label.text = text
+		_fit_quest.tooltip_text = _signal_title.text + "\n" + text
 
 
 ## 상단 횃불 광원(Torchlight) 게이지와 원정 퀘스트 배너를 생성합니다.
@@ -60,27 +108,30 @@ func build() -> Control:
 	quest_banner.alignment = BoxContainer.ALIGNMENT_CENTER
 	hbox.add_child(quest_banner)
 
-	var emblem := Label.new()
-	emblem.text = "⚔"
-	emblem.add_theme_font_size_override("font_size", 18)
-	emblem.add_theme_color_override("font_color", Color("d4af37"))
-	quest_banner.add_child(emblem)
+	_seal = preload("res://scripts/presentation/field_signet.gd").new()
+	_seal.name = "FieldSignet"
+	quest_banner.add_child(_seal)
 
 	var q_vbox := VBoxContainer.new()
 	q_vbox.add_theme_constant_override("separation", 0)
+	_signal_copy = q_vbox
 	q_vbox.alignment = BoxContainer.ALIGNMENT_CENTER
 	quest_banner.add_child(q_vbox)
 
 	var q_title := Label.new()
-	q_title.text = "원정 목표: 어둠의 균열 정벌"
+	_signal_title = q_title
+	q_title.text = "탐사 · 통로 선택"
+	q_title.name = "FieldSignalTitle"
+	q_title.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
 	q_title.add_theme_font_size_override("font_size", 13)
 	q_title.add_theme_color_override("font_color", Color("f0e2b6"))
 	q_vbox.add_child(q_title)
 
 	_quest_progress_label = Label.new()
 	_quest_progress_label.text = "몬스터 잔당 소탕 중"
-	_quest_progress_label.add_theme_font_size_override("font_size", 10)
-	_quest_progress_label.add_theme_color_override("font_color", Color("9a8d7a"))
+	_quest_progress_label.add_theme_font_size_override("font_size", 12)
+	_quest_progress_label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_quest_progress_label.add_theme_color_override("font_color", Color("c1b39d"))
 	q_vbox.add_child(_quest_progress_label)
 
 	# 중앙 여백
@@ -150,6 +201,11 @@ func build() -> Control:
 	pad_right.custom_minimum_size = Vector2(16, 0)
 	hbox.add_child(pad_right)
 
+	_fit_quest=quest_banner
+	_fit_left=pad_left
+	_fit_right=pad_right
+	_fit_row=hbox
+	_fit_torch=torch_frame
 	_update_torchlight_display()
 	return bar
 

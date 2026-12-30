@@ -10,7 +10,7 @@ func populate(vbox: VBoxContainer) -> void:
 	var iv: VBoxContainer = ui["right"]
 
 	pv.add_child(UiKit.merc_roster_list(GameState.party, {
-		"empty_text": "출진 파티가 비어 있습니다!\n영웅숙소에서 원정대를 편성하세요.",
+		"empty_text": "출진 파티가 비어 있습니다!\n용병숙소에서 원정대를 편성하세요.",
 		"empty_color": UiKit.RED,
 		"card_opts_fn": func(m: Mercenary, _idx: int) -> Dictionary:
 			return {
@@ -35,7 +35,7 @@ func populate(vbox: VBoxContainer) -> void:
 	iv.add_child(UiKit.label("편성 인원: %d / %d명" % [GameState.party.size(), GameState.MAX_PARTY], 13, UiKit.WHITE))
 	var can_launch := not GameState.party.is_empty()
 	if not can_launch:
-		iv.add_child(UiKit.label("⚠ 최소 1명 이상의 영웅을 파티에 편성해야 출진할 수 있습니다.", 11, UiKit.RED))
+		iv.add_child(UiKit.label("⚠ 최소 1명 이상의 용병을 파티에 편성해야 출진할 수 있습니다.", 11, UiKit.RED))
 	else:
 		iv.add_child(UiKit.label("✅ 원정대가 출진 준비를 마쳤습니다.", 11, UiKit.GREEN))
 
@@ -50,6 +50,7 @@ func populate(vbox: VBoxContainer) -> void:
 	btn_prep.custom_minimum_size = Vector2(0, 48)
 	btn_prep.focus_mode = Control.FOCUS_ALL
 	btn_prep.pressed.connect(func():
+		desk_beat("dispatch") # Opens PREP only. Never announce a launched expedition here.
 		UiKit.transition_to_scene(estate, GameState.SCENE_PREP)
 	)
 	iv.add_child(btn_prep)

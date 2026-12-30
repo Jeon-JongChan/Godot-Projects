@@ -61,6 +61,7 @@ func populate(vbox: VBoxContainer) -> void:
 			},
 		"on_click": func(cur_m: Mercenary):
 			_selected_merc = cur_m
+			desk_beat(_active_tab)
 			rebuild(),
 	}))
 
@@ -93,7 +94,11 @@ func populate(vbox: VBoxContainer) -> void:
 	btn_pray.disabled = not GameState.can_afford(GameState.CATHEDRAL_PRAYER_COST) or not any_stressed
 	btn_pray.pressed.connect(func():
 		if GameState.use_cathedral_prayer():
+			desk_beat("pray","done")
 			notice = "성당 치유 기도회 완료! 전체 용병의 개인 스트레스가 -%d 감소했습니다." % GameState.CATHEDRAL_PRAYER_STRESS_RELIEF
+			rebuild()
+		else:
+			desk_beat("pray","blocked")
 			rebuild()
 	)
 	pv_box.add_child(btn_pray)
@@ -114,7 +119,7 @@ func populate(vbox: VBoxContainer) -> void:
 	var dope_btn_text := "금일 집행 완료 (턴당 1회)" if doping_done else ("5명 선택 (%dG)" % GameState.OVERCHARGE_DOPING_COST)
 	var btn_dope := UiKit.button(dope_btn_text, UiKit.BORDER if doping_done else UiKit.GOLD)
 	btn_dope.disabled = not can_dope
-	btn_dope.pressed.connect(func(): _open_doping_picker(vbox, alive_list))
+	btn_dope.pressed.connect(func(): desk_beat("dope_up"); _open_doping_picker(vbox, alive_list))
 	dv_box.add_child(btn_dope)
 	care_row.add_child(dope_box)
 
@@ -127,6 +132,7 @@ func populate(vbox: VBoxContainer) -> void:
 	btn_tab_rec.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_tab_rec.pressed.connect(func():
 		_active_tab = "recovery"
+		desk_beat("recovery")
 		rebuild()
 	)
 	tab_row.add_child(btn_tab_rec)
@@ -135,6 +141,7 @@ func populate(vbox: VBoxContainer) -> void:
 	btn_tab_cure.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	btn_tab_cure.pressed.connect(func():
 		_active_tab = "cure"
+		desk_beat("cure")
 		rebuild()
 	)
 	tab_row.add_child(btn_tab_cure)
@@ -207,11 +214,19 @@ func populate(vbox: VBoxContainer) -> void:
 					return
 				if _active_tab == "recovery":
 					if GameState.use_recovery_room(_selected_merc):
+						desk_beat("recovery","done")
 						notice = "%s HP 완전 회복! (다음 원정 성공 또는 2회 철수까지 출진 불가)" % _selected_merc.merc_name
+						rebuild()
+					else:
+						desk_beat("recovery","blocked")
 						rebuild()
 				else:
 					if GameState.use_cure_room(_selected_merc):
+						desk_beat("cure","done")
 						notice = "%s의 모든 디버프·패널티를 제거했습니다!" % _selected_merc.merc_name
+						rebuild()
+					else:
+						desk_beat("cure","blocked")
 						rebuild()
 			)
 			bh.add_child(assign_btn)
@@ -297,8 +312,13 @@ func _open_doping_picker(host: Control, alive_list: Array[Mercenary]) -> void:
 		overlay.queue_free()
 		_doping_overlay = null
 		if bool(res.get("ok", false)):
+			var positive:=bool(res.get("positive",false))
+			desk_beat("dope_up" if positive else "dope_down","done" if positive else "risk")
 			var target: Mercenary = res["merc"]
 			notice = "⚡ 과충전 결과: %s → [%s] (다음 원정 미출정 또는 종료 시 소멸)" % [target.merc_name, str(res["label"])]
+			rebuild()
+		else:
+			desk_beat("dope_up","blocked")
 			rebuild()
 	)
 	foot.add_child(btn_confirm)

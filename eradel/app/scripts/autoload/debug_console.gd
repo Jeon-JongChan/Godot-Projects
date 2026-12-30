@@ -261,7 +261,7 @@ func _build_ui() -> void:
 		{"label": "+20 마나석", "cmd": "add_mana 20"},
 		{"label": "+200 철광석", "cmd": "add_ore 200"},
 		{"label": "행동력 MAX", "cmd": "ap max"},
-		{"label": "영웅 전원 회복", "cmd": "heal_all"},
+		{"label": "용병 전원 회복", "cmd": "heal_all"},
 		{"label": "스트레스 0", "cmd": "stress 0"},
 		{"label": "모든 건물 Lv.5", "cmd": "max_buildings"},
 	]

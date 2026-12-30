@@ -1,4 +1,4 @@
-## 하단 좌측 영웅 정보 패널(초상화·HP/스트레스·스킬 버튼·스탯·장비)을 소유하는 UI 헬퍼.
+## 하단 좌측 용병 정보 패널(초상화·HP/스트레스·스킬 버튼·스탯·장비)을 소유하는 UI 헬퍼.
 ## 스킬 버튼 입력은 시그널로 던전 씬의 기존 핸들러에 전달됩니다.
 class_name DungeonHeroPanel
 extends RefCounted
@@ -38,11 +38,12 @@ func set_selected_skill(index: int) -> void:
 			btn.modulate = Color.WHITE
 
 
-## 하단 좌측 다키스트 던전 스타일 영웅 상세 패널을 생성합니다.
-## (영웅 초상화, 4대 스킬 아이콘 슬롯, 6대 스탯 그리드, 무기/방어구 강화 정보)
+## 하단 좌측 다키스트 던전 스타일 용병 상세 패널을 생성합니다.
+## (용병 초상화, 4대 스킬 아이콘 슬롯, 6대 스탯 그리드, 무기/방어구 강화 정보)
 func build() -> Control:
 	var p := PanelContainer.new()
-	p.custom_minimum_size = Vector2(660, 234)
+	p.name="MercenaryDesk"
+	p.custom_minimum_size = Vector2(0,172)
 	p.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	p.size_flags_stretch_ratio = 1.35
 	p.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOTHIC, 16, 10, 8))
@@ -58,12 +59,12 @@ func build() -> Control:
 	main_vbox.add_theme_constant_override("separation", 8)
 	margin.add_child(main_vbox)
 
-	# 상단 행: [영웅 초상화] + [이름/직업 & HP/스트레스 바] + [4대 스킬 아이콘 버튼 슬롯]
-	var top_row := HBoxContainer.new()
+	# 상단 행: [용병 초상화] + [이름/직업 & HP/스트레스 바] + [4대 스킬 아이콘 버튼 슬롯]
+	var top_row := HFlowContainer.new()
 	top_row.add_theme_constant_override("separation", 8)
 	main_vbox.add_child(top_row)
 
-	# 1. 영웅 사각 초상화 (9-Slice 황금 고딕 프레임 + 실제 도트 초상화 텍스처)
+	# 1. 용병 사각 초상화 (9-Slice 황금 고딕 프레임 + 실제 도트 초상화 텍스처)
 	_hero_portrait_rect = PanelContainer.new()
 	_hero_portrait_rect.custom_minimum_size = Vector2(62, 66)
 	_hero_portrait_rect.add_theme_stylebox_override("panel", UiKit.style_texture(UiKit.UI_PANEL_GOLD, 12, 4, 4))
@@ -202,7 +203,7 @@ func build() -> Control:
 	main_vbox.add_child(sep)
 
 	# 하단 행: [ACC / CRIT / DMG / DODGE / PROT / SPD 6대 스탯 그리드] + [대장간 무기/방어구 레벨 뱃지]
-	var bottom_row := HBoxContainer.new()
+	var bottom_row := HFlowContainer.new()
 	bottom_row.add_theme_constant_override("separation", 16)
 	main_vbox.add_child(bottom_row)
 
@@ -277,7 +278,7 @@ func build() -> Control:
 	return p
 
 
-## 영웅 정보 패널 UI (초상화, 이름/직업, HP, 스트레스, 6대 스탯, 대장간 장비)를 갱신합니다.
+## 용병 정보 패널 UI (초상화, 이름/직업, HP, 스트레스, 6대 스탯, 대장간 장비)를 갱신합니다.
 func update_hero(unit) -> void:
 	if unit == null:
 		_hero_name_label.text = "적의 차례"
@@ -341,3 +342,14 @@ func update_hero(unit) -> void:
 		_stat_labels["DODGE"].text = "10"
 		_stat_labels["PROT"].text = "%d%%" % int(round(unit.get_stat_buff("PROT")))
 		_stat_labels["SPD"].text = "%d" % unit.get_effective_spd()
+
+
+## 버튼을 숨기지 않고 줄 간격과 폭만 변경한다. 원래 명령 핸들러·숫자 단축키는 공유한다.
+func set_layout_width(w:float) -> void:
+	var x:=clampf(floorf((w-36.0)/4.0),56,92)
+	for b in _skill_buttons:
+		if is_instance_valid(b):
+			b.custom_minimum_size=Vector2(x,42 if w<690 else 52)
+			b.focus_mode=Control.FOCUS_ALL
+	_hero_name_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+	_hero_job_label.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART

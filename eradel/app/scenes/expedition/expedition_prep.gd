@@ -3,6 +3,9 @@
 extends Control
 
 var _root: MarginContainer
+var _moving_merc: Mercenary
+var _focus_cell:=Vector2i(-1,-1)
+var _small:=false
 ## 5명 미만 편성 출발 시 표시되는 확인 팝업 오버레이
 var _confirm_overlay: Control = null
 
@@ -22,6 +25,11 @@ func _ready() -> void:
 	_root = MarginContainer.new()
 	_root.set_anchors_preset(PRESET_FULL_RECT)
 	add_child(_root)
+	_small = get_viewport_rect().size.x<960
+	get_viewport().size_changed.connect(func():
+		var next:=get_viewport_rect().size.x<960
+		if next!=_small: _small=next;_rebuild()
+	)
 	GameState.party_changed.connect(_rebuild)
 	GameState.roster_changed.connect(_rebuild)
 	_rebuild()
@@ -30,10 +38,20 @@ func _ready() -> void:
 ## UI 전체 재구성: 상단바, 목표 던전 위험도 패널, 좌측 파티 슬롯, 우측 대기 용병 목록, 하단 입장 버튼 생성
 func _rebuild() -> void:
 	for c in _root.get_children():
+		_root.remove_child(c)
 		c.queue_free()
 
 	var vbox := VBoxContainer.new()
-	_root.add_child(vbox)
+	if _small:
+		var page:=ScrollContainer.new()
+		page.name="PreparationScroll"
+		page.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
+		page.follow_focus=true
+		_root.add_child(page)
+		vbox.size_flags_horizontal=SIZE_EXPAND_FILL
+		page.add_child(vbox)
+	else:
+		_root.add_child(vbox)
 	vbox.add_child(UiKit.top_bar("던전 원정 준비", func(): UiKit.transition_to_scene(self, GameState.SCENE_ESTATE)))
 
 	var margin := MarginContainer.new()
@@ -54,7 +72,7 @@ func _rebuild() -> void:
 	dh.add_theme_constant_override("separation", 14)
 	dungeon_panel.add_child(dh)
 
-	if ResourceLoader.exists("res://assets/sprites/interiors/dungeon_bg.png"):
+	if (not _small or get_viewport_rect().size.x>=650) and ResourceLoader.exists("res://assets/sprites/interiors/dungeon_bg.png"):
 		var thumb_frame := UiKit.panel(UiKit.BG, UiKit.BORDER2, 4)
 		thumb_frame.add_theme_stylebox_override("panel", UiKit.style(UiKit.BG, UiKit.BORDER2, 4, 1, 2, 2))
 		var thumb := TextureRect.new()
@@ -72,11 +90,10 @@ func _rebuild() -> void:
 	dv.add_theme_constant_override("separation", 4)
 	dh.add_child(dv)
 	var exp_cycle: int = (maxi(0, GameState.expeditions_cleared_this_gen) % 3) + 1
-	var boss_name: String = MonsterDb.stage_boss_name(GameState.expeditions_cleared_this_gen, false)
-	dv.add_child(UiKit.label("목표 던전 — 어둠의 균열 제 %d원정 (3×3 탐험 + 숨겨진 보스방)" % exp_cycle, 14, UiKit.WHITE))
-	dv.add_child(UiKit.label("\"9개 방을 모두 돌파하면 숨겨진 보스 [%s]의 통로가 열립니다.\"" % boss_name, 11, UiKit.TEXT3))
+	dv.add_child(UiKit.label("목표 던전 — 어둠의 균열 제 %d원정" % exp_cycle, 14, UiKit.WHITE))
+	dv.add_child(UiKit.label("탐사하며 길을 개척하세요. 진입하지 않은 구역의 구조와 적은 알 수 없습니다.", 11, UiKit.TEXT3))
 	var act_color := UiKit.RED if GameState.dungeon_activity >= 60 else UiKit.GOLD
-	var info_h := HBoxContainer.new()
+	var info_h := HFlowContainer.new()
 	info_h.add_theme_constant_override("separation", 8)
 	info_h.add_child(UiKit.chip("활성도 %d%% · 난이도 %s" % [GameState.dungeon_activity, _difficulty_text()], act_color))
 	var party_atk: int = 0
@@ -97,7 +114,7 @@ func _rebuild() -> void:
 	body.add_child(_build_formation())
 
 	# 하단 푸터: 힌트 문구 및 던전 입장(일반 / 심층 보스) 액션 버튼
-	var footer := HBoxContainer.new()
+	var footer:BoxContainer = VBoxContainer.new() if _small else HBoxContainer.new()
 	footer.add_theme_constant_override("separation", 10)
 	var hint := UiKit.label(_footer_hint(), 12, UiKit.TEXT2)
 	hint.size_flags_horizontal = SIZE_EXPAND_FILL
@@ -119,6 +136,7 @@ func _rebuild() -> void:
 	enter.pressed.connect(func(): _request_enter(false))
 	footer.add_child(enter)
 	content.add_child(footer)
+	call_deferred("_wire_formation_keys")
 
 
 ## 던전 활성도와 몬스터 티어를 종합하여 난이도 등급(상/중상/중/하) 문자열 계산
@@ -144,7 +162,11 @@ func _build_formation() -> Control:
 	var v := VBoxContainer.new()
 	v.add_theme_constant_override("separation", 6)
 	panel.add_child(v)
-	v.add_child(UiKit.label("진형 편성 (%d/%d) — 입장 후에는 위치를 바꿀 수 없습니다" % [GameState.party.size(), GameState.MAX_PARTY], 11, UiKit.TEXT2))
+	GameState.normalize_party_formation()
+	if _moving_merc not in GameState.party: _moving_merc = null
+	var hint := "용병 선택 → 원하는 위치 선택 · 이미 찬 칸은 서로 교대합니다."
+	if _moving_merc != null: hint = "%s의 새 위치를 선택하세요. 같은 칸을 누르면 취소합니다." % _moving_merc.merc_name
+	v.add_child(UiKit.label("진형 편성 %d/%d  ·  %s" % [GameState.party.size(),GameState.MAX_PARTY,hint],12,UiKit.GOLD2))
 	var cols := HBoxContainer.new()
 	cols.add_theme_constant_override("separation", 10)
 	cols.size_flags_vertical = SIZE_EXPAND_FILL
@@ -160,22 +182,44 @@ func _build_row_column(row: int) -> Control:
 	col.size_flags_horizontal = SIZE_EXPAND_FILL
 	col.add_theme_constant_override("separation", 4)
 	col.add_child(UiKit.label("▍%s" % Mercenary.ROW_NAMES[row], 13, UiKit.GOLD))
-	var placed: Array[Mercenary] = []
-	for m in GameState.party:
-		if m.row == row:
-			placed.append(m)
 	for i in Mercenary.ROW_SLOTS:
-		if i < placed.size():
-			col.add_child(_slot(placed[i], true))
-		else:
-			var empty := UiKit.panel(UiKit.BG, UiKit.BORDER, 6)
-			empty.custom_minimum_size = Vector2(0, 40)
-			empty.add_child(UiKit.label("빈 슬롯", 11, UiKit.TEXT3))
-			col.add_child(empty)
+		var pos: int = i
+		var occupant := GameState.party_cell(row,pos)
+		var h := HBoxContainer.new()
+		col.add_child(h)
+		var label := "%s  ·  %s" % [["상","중","하"][pos],occupant.merc_name if occupant != null else "빈 자리"]
+		var b := UiKit.gothic_button(label, UiKit.GOLD2 if occupant != null and occupant == _moving_merc else UiKit.TEXT)
+		b.name = "Formation_%d_%d" % [row,pos]
+		b.size_flags_horizontal = SIZE_EXPAND_FILL
+		b.custom_minimum_size.y = 39
+		b.focus_mode = FOCUS_ALL
+		b.tooltip_text = label + (" · 자리를 선택하려면 누르세요" if occupant != null else "")
+		b.clip_text = true
+		b.disabled = occupant == null and _moving_merc == null
+		b.pressed.connect(func():
+			_focus_cell=Vector2i(row,pos)
+			if _moving_merc == null:
+				_moving_merc = occupant
+			elif _moving_merc == occupant:
+				_moving_merc = null
+			else:
+				var source := _moving_merc
+				_moving_merc = null
+				if GameState.move_party_member(source,row,pos): return
+			_rebuild()
+		)
+		h.add_child(b)
+		if occupant != null:
+			var remove := UiKit.button("−" if _small else "빼기",UiKit.RED)
+			remove.tooltip_text=occupant.merc_name+" 편성에서 제외"
+			remove.focus_mode = FOCUS_ALL
+			remove.pressed.connect(func(): GameState.remove_from_party(occupant))
+			h.add_child(remove)
 	col.add_child(UiKit.label("대기 용병 (%s)" % Mercenary.ROW_NAMES[row], 11, UiKit.TEXT2))
 	var scroll := ScrollContainer.new()
 	scroll.size_flags_vertical = SIZE_EXPAND_FILL
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	if _small: scroll.custom_minimum_size.y=135
 	col.add_child(scroll)
 	var list := VBoxContainer.new()
 	list.size_flags_horizontal = SIZE_EXPAND_FILL
@@ -218,7 +262,7 @@ func _slot(m: Mercenary, in_party: bool, recovering: bool = false) -> Control:
 		"right_chip_color": chip_col,
 		"action_text": "회복중" if recovering else ("빼기" if in_party else "추가"),
 		"action_color": UiKit.BORDER if recovering else (UiKit.RED if in_party else UiKit.GOLD),
-		"action_disabled": recovering or (false if in_party else (GameState.party.size() >= GameState.MAX_PARTY or GameState.party_row_count(m.row) >= Mercenary.ROW_SLOTS)),
+		"action_disabled": recovering or (false if in_party else (GameState.party.size() >= GameState.MAX_PARTY)),
 		"on_action": func(target: Mercenary):
 			if recovering:
 				return
@@ -228,6 +272,20 @@ func _slot(m: Mercenary, in_party: bool, recovering: bool = false) -> Control:
 				GameState.add_to_party(target),
 	})
 
+
+func _wire_formation_keys() -> void:
+	var focus_on:Button
+	for row in 3:
+		for pos in 3:
+			var source:=_root.find_child("Formation_%d_%d"%[row,pos],true,false) as Button
+			if source==null:continue
+			for dir in [[-1,0,"focus_neighbor_left"],[1,0,"focus_neighbor_right"],[0,-1,"focus_neighbor_top"],[0,1,"focus_neighbor_bottom"]]:
+				var to:=Vector2i(row,pos)+Vector2i(dir[0],dir[1])
+				if to.x<0 or to.x>2 or to.y<0 or to.y>2: continue
+				var target:=_root.find_child("Formation_%d_%d"%[to.x,to.y],true,false) as Button
+				if target!=null and not target.disabled: source.set(dir[2],source.get_path_to(target))
+			if Vector2i(row,pos)==_focus_cell and not source.disabled:focus_on=source
+	if focus_on!=null:focus_on.grab_focus()
 
 ## 던전 입장 요청: 5명 미만 편성 시 안내 확인 팝업을 띄우고, 5명 편성 완료 시 즉시 출진한다.
 func _request_enter(boss_mode: bool) -> void:
@@ -324,3 +382,11 @@ func _close_confirm_popup() -> void:
 func _on_enter(boss_mode: bool = false) -> void:
 	if GameState.start_expedition(boss_mode):
 		UiKit.transition_to_scene(self, GameState.SCENE_DUNGEON)
+	else:
+		var alert := AcceptDialog.new()
+		alert.title = "원정에 출발하지 않았습니다"
+		alert.dialog_text = "편성과 입장 조건, 저장 공간을 확인한 후 다시 시도하세요. 출전 용병은 영지에 남아 있습니다."
+		add_child(alert)
+		alert.confirmed.connect(alert.queue_free)
+		alert.canceled.connect(alert.queue_free)
+		alert.popup_centered()

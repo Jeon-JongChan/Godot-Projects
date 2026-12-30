@@ -21,26 +21,22 @@ func populate(vbox: VBoxContainer) -> void:
 
 	for cmd in store_cmds:
 		var is_sel: bool = (cmd.id == sel_cmd.id)
-		var item_card := UiKit.panel(Color("231f18") if is_sel else UiKit.BG3, UiKit.GOLD if is_sel else UiKit.BORDER, 6)
-		item_card.mouse_filter = Control.MOUSE_FILTER_PASS
-		var ih := HBoxContainer.new()
-		ih.add_theme_constant_override("separation", 8)
-		item_card.add_child(ih)
-
-		var item_v := VBoxContainer.new()
-		item_v.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-		item_v.add_theme_constant_override("separation", 2)
-		item_v.add_child(UiKit.label(cmd.title, 12, UiKit.GOLD if is_sel else UiKit.WHITE))
-		item_v.add_child(UiKit.label(cmd.cost_text(), 10, UiKit.GOLD2))
-		ih.add_child(item_v)
-
 		var cur_id: String = cmd.id
-		item_card.gui_input.connect(func(ev: InputEvent):
-			if ev is InputEventMouseButton and ev.button_index == MOUSE_BUTTON_LEFT and ev.pressed:
-				_selected_store_cmd_id = cur_id
-				rebuild()
+		var item:=UiKit.gothic_button(cmd.title+"\n"+cmd.cost_text(),UiKit.GOLD if is_sel else UiKit.BORDER2)
+		item.name="Choice_"+cur_id
+		item.tooltip_text=cmd.desc
+		item.focus_mode=Control.FOCUS_ALL
+		item.alignment=HORIZONTAL_ALIGNMENT_LEFT
+		item.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
+		item.custom_minimum_size.y=48
+		item.pressed.connect(func():
+			_selected_store_cmd_id=cur_id
+			desk_beat(cur_id)
+			rebuild()
+			var next:=estate._active_modal.find_child("Choice_"+cur_id,true,false) as Control
+			if next:next.grab_focus()
 		)
-		cv.add_child(item_card)
+		cv.add_child(item)
 
 	center_col.add_child(build_center_interior(320.0))
 

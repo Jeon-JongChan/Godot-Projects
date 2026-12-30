@@ -110,6 +110,8 @@ var gold: int = 300
 var manastone: int = 2
 ## 대장간 강화용 철광석 (Iron Ore)
 var iron_ore: int = 45
+const INITIAL_FORGE_STOCK := {"refined":0, "elite":0, "boss":0, "catalyst":1}
+var forge_stock := INITIAL_FORGE_STOCK.duplicate()
 var max_action_points: int = 3
 var day: int = 1
 
@@ -224,6 +226,21 @@ var buildings := BuildingDb.default_levels()
 
 # ── 마지막 원정 결과 (결과 화면에서 사용) ──
 var last_result: Dictionary = {}
+var dungeon_resume: Dictionary = {}
+var saved_location: String = SCENE_ESTATE
+const RESUME_ESTATE_SCENES := [SCENE_ESTATE, SCENE_GUILD, SCENE_PREP, SCENE_BUILDING, SCENE_TREATMENT]
+
+
+func _saved_scene() -> String:
+	if is_inside_tree() and get_tree().current_scene != null:
+		var path := get_tree().current_scene.scene_file_path
+		if path in RESUME_ESTATE_SCENES: return path
+	return SCENE_ESTATE
+
+func resume_scene_path() -> String:
+	if not last_result.is_empty(): return SCENE_RESULT
+	if not dungeon_resume.is_empty() and not party.is_empty(): return SCENE_DUNGEON
+	return saved_location if saved_location in RESUME_ESTATE_SCENES else SCENE_ESTATE
 
 var _rng := RandomNumberGenerator.new()
 
@@ -255,6 +272,7 @@ func new_game(difficulty: String = "normal") -> void:
 	gold = 300
 	manastone = 2
 	iron_ore = 45
+	forge_stock = INITIAL_FORGE_STOCK.duplicate()
 	max_action_points = 3
 	action_points = max_action_points
 	day = 1
@@ -296,6 +314,8 @@ func new_game(difficulty: String = "normal") -> void:
 	treatment_doping_used = false
 	buildings = BuildingDb.default_levels()
 	last_result = {}
+	dungeon_resume = {}
+	saved_location = SCENE_ESTATE
 	# 시작 용병 3명 지급
 	for i in 3:
 		roster.append(Mercenary.create_random("일반", _rng))
@@ -407,6 +427,9 @@ func _check_game_over() -> void:
 
 ## 건물 이름·별칭·유형을 기준으로 현재 영지 건물 레벨을 조회한다 (기본값 1).
 func building_level(name_or_type: String) -> int:
+	# Older scenes may still write the retired key directly. Read-only aliases must not display it or lower an earned level.
+	if name_or_type in ["용병숙소", "주점", "영웅숙소", "lodge", "hero_lodge"]:
+		return clampi(maxi(int(buildings.get("용병숙소", 1)), maxi(int(buildings.get("주점", 1)), int(buildings.get("영웅숙소", 1)))), 1, BuildingDb.MAX_LEVEL)
 	if buildings.has(name_or_type):
 		return int(buildings[name_or_type])
 	var alias: String = str(BuildingDb.ALIASES.get(name_or_type, ""))
@@ -424,9 +447,9 @@ func guild_recruit_hp_bonus() -> int:
 	return maxi(0, building_level("용병모집소") - 1) * 5
 
 
-## 영웅숙소 현재 레벨에 따른 최대 용병 수용 인원을 반환한다 (Lv.1=8명, 레벨당 +4명).
+## 용병숙소 현재 레벨에 따른 최대 용병 수용 인원을 반환한다 (Lv.1=8명, 레벨당 +4명).
 func max_roster_capacity() -> int:
-	return LODGE_BASE_CAPACITY + maxi(0, building_level("영웅숙소") - 1) * LODGE_CAPACITY_PER_LEVEL
+	return LODGE_BASE_CAPACITY + maxi(0, building_level("용병숙소") - 1) * LODGE_CAPACITY_PER_LEVEL
 
 
 ## 현재 로스터 중 생존(READY/ON_EXPEDITION 등, 사망·실종 제외) 용병 목록을 반환한다.
@@ -443,7 +466,7 @@ func alive_roster_count() -> int:
 	return alive_mercs().size()
 
 
-## 현재 영웅숙소 최대 정원을 초과한 노숙 인원 수를 반환한다.
+## 현재 용병숙소 최대 정원을 초과한 노숙 인원 수를 반환한다.
 func homeless_excess_count() -> int:
 	return maxi(0, alive_roster_count() - max_roster_capacity())
 
@@ -589,7 +612,7 @@ func can_recruit_random(count: int = 1) -> Dictionary:
 	var cap: int = max_roster_capacity()
 	var cur_count: int = alive_roster_count()
 	if cur_count >= cap:
-		return {"ok": false, "reason": "영웅숙소 정원 초과 (%d/%d명)" % [cur_count, cap]}
+		return {"ok": false, "reason": "용병숙소 정원 초과 (%d/%d명)" % [cur_count, cap]}
 	var free_slots: int = cap - cur_count
 	if free_slots < count:
 		return {"ok": false, "reason": "숙소 잔여 정원 부족 (잔여 %d칸 / 필요 %d칸)" % [free_slots, count]}
@@ -673,25 +696,79 @@ func party_row_count(row: int) -> int:
 	return n
 
 
-## 용병을 자신의 위치값 열에만 편성한다(열당 최대 3명). 파티 배열은 전열→중열→후열 순으로 유지한다.
+## 3×3 편성 좌표를 읽는다. 배열은 현재 던전의 체크포인트 유닛 ID 순서일 수 있다.
+func party_cell(row: int, index: int) -> Mercenary:
+	for m in party:
+		if m.row == row and m.formation_slot == index: return m
+	return null
+
+## 위치가 비어 있는 구 저장 파일·외부 테스트 파티의 좌표를 한 번만 배정한다.
+func normalize_party_formation() -> void:
+	var occupied := {}
+	var unplaced: Array[Mercenary] = []
+	for m in party:
+		var id := m.row * 3 + m.formation_slot
+		if m.formation_slot < 0 or m.formation_slot >= 3 or occupied.has(id):
+			unplaced.append(m)
+		else:
+			occupied[id] = true
+	for m in unplaced:
+		for d in range(9):
+			var pos := (m.row * 3 + d) % 9
+			if not occupied.has(pos):
+				m.row = floori(pos / 3.0)
+				m.formation_slot = pos % 3
+				occupied[pos] = true
+				break
+
+## 출진 준비 중에만 순서를 바꿀 수 있다. 현재 유닛 ID는 체크포인트가 인덱스로 참조한다.
+func formation_editable() -> bool:
+	if not dungeon_resume.is_empty() or not last_result.is_empty(): return false
+	for member in party:
+		if member.status == Mercenary.Status.ON_EXPEDITION: return false
+	return true
+
+## 오직 명시적인 준비 화면 편성 변경 성공 직후 호출한다.
+## 일반 로드, 던전 스폰, 전투 도중 정규화에서는 절대로 배열을 재정렬하지 않는다.
+func _sort_prepared_party() -> void:
+	if not formation_editable(): return
+	party.sort_custom(func(a: Mercenary,b: Mercenary) -> bool:
+		return a.row * 3 + a.formation_slot < b.row * 3 + b.formation_slot)
+
 func add_to_party(m: Mercenary) -> bool:
-	if party.size() >= MAX_PARTY or party.has(m) or not m.is_available():
-		return false
-	if party_row_count(m.row) >= Mercenary.ROW_SLOTS:
-		return false
-	# 열 순서를 유지하도록 같은 열 마지막 뒤에 삽입
-	var idx := party.size()
-	for i in party.size():
-		if party[i].row > m.row:
-			idx = i
-			break
-	party.insert(idx, m)
+	if not formation_editable() or m == null or m not in roster or party.size() >= MAX_PARTY or party.has(m) or not m.is_available(): return false
+	normalize_party_formation()
+	m.formation_slot = -1
+	party.append(m)
+	normalize_party_formation()
+	_sort_prepared_party()
+	save_game()
 	party_changed.emit()
 	return true
 
+## 선택한 빈칸으로 이동하거나 그 칸의 대기 용병과 교대한다. 출진 후에는 불가.
+func move_party_member(m: Mercenary, row: int, index: int) -> bool:
+	if not formation_editable() or m == null or m not in party or not m.is_available() or row < 0 or row >= 3 or index < 0 or index >= 3: return false
+	normalize_party_formation()
+	var replacement := party_cell(row,index)
+	if replacement == m: return false
+	if replacement != null and not replacement.is_available(): return false
+	if replacement != null:
+		replacement.row = m.row
+		replacement.formation_slot = m.formation_slot
+	m.row = row
+	m.formation_slot = index
+	_sort_prepared_party()
+	save_game()
+	party_changed.emit()
+	return true
 
 func remove_from_party(m: Mercenary) -> void:
+	if not formation_editable() or m == null or m not in party or not m.is_available(): return
 	party.erase(m)
+	m.formation_slot = -1
+	_sort_prepared_party()
+	save_game()
 	party_changed.emit()
 
 
@@ -907,12 +984,12 @@ func treat_penalty(m: Mercenary, penalty: String, cost: int = -1) -> bool:
 
 # ── 건물 ──
 func upgrade_cost(building: String) -> Dictionary:
-	var lv: int = buildings.get(building, 1)
+	var lv: int = building_level(building)
 	return {"gold": lv * 150, "mana": maxi(0, lv - 1)}
 
 
 func can_upgrade(building: String) -> bool:
-	var lv: int = buildings.get(building, 1)
+	var lv: int = building_level(building)
 	if lv >= 5:
 		return false
 	var c := upgrade_cost(building)
@@ -925,7 +1002,7 @@ func upgrade_building(building: String) -> bool:
 	var c := upgrade_cost(building)
 	if not spend(c.gold, c.mana):
 		return false
-	var next_lv: int = buildings.get(building, 1) + 1
+	var next_lv: int = building_level(building) + 1
 	buildings[building] = next_lv
 	# 구버전 명칭과 상호 동기화 (별칭 표는 BuildingDb 가 소유)
 	if BuildingDb.ALIASES.has(building):
@@ -1089,6 +1166,7 @@ func rng() -> RandomNumberGenerator:
 
 ## 던전 출진 단일 진입점: 파티 유효성을 검사(회복실 휴양 중 용병 제외)하고 파티원 상태를 ON_EXPEDITION으로 통일 전환한다.
 func start_expedition(boss_mode: bool = false) -> bool:
+	if not formation_editable(): return false
 	var valid_party: Array[Mercenary] = []
 	for m in party:
 		if m != null and m.is_available():
@@ -1101,8 +1179,15 @@ func start_expedition(boss_mode: bool = false) -> bool:
 	if boss_mode and not can_enter_boss_expedition():
 		return false
 	is_boss_expedition = boss_mode
+	dungeon_resume = {"v":1,"mode":"enter"}
 	for m in party:
 		m.status = Mercenary.Status.ON_EXPEDITION
+	if is_inside_tree() and not save_game():
+		for m in party: m.status = Mercenary.Status.READY
+		dungeon_resume = {}
+		is_boss_expedition = false
+		roster_changed.emit()
+		return false
 	roster_changed.emit()
 	return true
 
@@ -1110,6 +1195,8 @@ func start_expedition(boss_mode: bool = false) -> bool:
 ## 던전 씬이 전투를 끝낸 뒤 호출. outcome: "clear"/"retreat"/"wipe"
 ## 사망/실종 처리, 전리품·스트레스·지표 계산 후 last_result 에 저장.
 func finalize_expedition(outcome: String, base_gold: int) -> void:
+	dungeon_resume = {}
+	saved_location = SCENE_ESTATE
 	if outcome == "clear":
 		expeditions_cleared_this_gen += 1
 	var dead: Array[Mercenary] = []
@@ -1157,6 +1244,14 @@ func finalize_expedition(outcome: String, base_gold: int) -> void:
 	var retreat_party_stress := 0
 	match outcome:
 		"clear":
+			# 정상 클리어와 철수를 구분하고, 출진해 생존한 용병의 불안정 장비만 복구.
+			for carried in survivors:
+				carried.stabilize_carried_gear()
+			iron_ore += 12
+			forge_stock["refined"] += 2
+			forge_stock["elite"] += 1
+			forge_stock["boss"] += 1
+			forge_stock["catalyst"] += 1
 			gold_gain = base_gold
 			mana_gain = _rng.randi_range(1, 3)
 		"retreat":
@@ -1232,6 +1327,8 @@ func finalize_expedition(outcome: String, base_gold: int) -> void:
 		active_exploit_buff = _default_exploit_buff()
 		if not _suppress_signals:
 			relics_changed.emit()
+
+	save_game()
 
 
 func _maybe_add_penalty(m: Mercenary, likely: bool) -> void:
@@ -1508,6 +1605,7 @@ func begin_succession(custom_rng: RandomNumberGenerator = null) -> bool:
 	gold = 300
 	manastone = 2
 	iron_ore = 45
+	forge_stock = INITIAL_FORGE_STOCK.duplicate()
 	max_action_points = 3
 	action_points = max_action_points
 	morale = 50
@@ -1532,6 +1630,8 @@ func begin_succession(custom_rng: RandomNumberGenerator = null) -> bool:
 	treatment_doping_used = false
 	soul_relics.clear()
 	last_result = {}
+	dungeon_resume = {}
+	saved_location = SCENE_ESTATE
 
 	active_curses = next_curses
 	if active_curses.has("curse_heavy_crown"):
@@ -1632,8 +1732,8 @@ func preview_return_settlement(r: Dictionary = {}, is_rest: bool = false) -> Dic
 	elif m_after_2 <= 25:
 		morale_stress = 2
 
-	# 4단계: 주점(영웅숙소) 스트레스 완화
-	var pub_relief: int = maxi(0, building_level("영웅숙소") - 1)
+	# 4단계: 주점(용병숙소) 스트레스 완화
+	var pub_relief: int = maxi(0, building_level("용병숙소") - 1)
 	var final_resolvable: int = maxi(0, s_after_1 + unresolved_stress + morale_stress - pub_relief)
 	var final_total_stress: int = clampi(final_resolvable + p_after_1, 0, MAX_STRESS)
 
@@ -1704,7 +1804,7 @@ func _run_daily_settlement(r: Dictionary, is_rest: bool) -> void:
 			if _rng.randi_range(1, 100) <= 5:
 				m.status = Mercenary.Status.READY
 				m.hp = maxi(1, int(m.max_hp * 0.1))
-	var pub: int = maxi(0, building_level("영웅숙소") - 1)
+	var pub: int = maxi(0, building_level("용병숙소") - 1)
 	if pub > 0:
 		stress_resolvable = maxi(0, stress_resolvable - pub)
 	if not is_rest:
@@ -1768,6 +1868,29 @@ func rest_estate_day() -> bool:
 	return true
 
 
+## 결과용 용병 참조는 로스터 인덱스로, 전사 등 로스터 밖 대상은 값으로 보존.
+func _pack_result() -> Dictionary:
+	if last_result.is_empty(): return {}
+	var out := last_result.duplicate(false)
+	for key in ["survivors","dead","missing"]:
+		var rows := []
+		for m in last_result.get(key,[]):
+			if m is Mercenary: rows.append({"i":roster.find(m),"data":m.to_dict()})
+		out[key]=rows
+	return out
+
+func _unpack_result(o) -> Dictionary:
+	if not (o is Dictionary) or str(o.get("outcome","")) not in ["clear","retreat","wipe"]: return {}
+	var out:Dictionary=o.duplicate(false)
+	for key in ["survivors","dead","missing"]:
+		var list:Array[Mercenary]=[]
+		for row in o.get(key,[]):
+			if row is Dictionary and row.get("data") is Dictionary:
+				var i:=int(row.get("i",-1))
+				list.append(roster[i] if i>=0 and i<roster.size() else Mercenary.from_dict(row.data))
+		out[key]=list
+	return out
+
 ## 게임 상태 전체를 저장용 딕셔너리로 직렬화한다.
 func to_dict() -> Dictionary:
 	var roster_data: Array[Dictionary] = []
@@ -1785,6 +1908,13 @@ func to_dict() -> Dictionary:
 		"gold": gold,
 		"manastone": manastone,
 		"iron_ore": iron_ore,
+		"forge_stock": forge_stock.duplicate(),
+		"expedition_v1": Marshalls.raw_to_base64(var_to_bytes(dungeon_resume)) if not dungeon_resume.is_empty() else "",
+		"return_result": _pack_result(),
+		"is_boss_expedition": is_boss_expedition,
+		"pending_ending": pending_ending.duplicate(true),
+		"saved_location": _saved_scene(),
+		"rng_seed": str(_rng.seed), "rng_state": str(_rng.state),
 		"action_points": action_points,
 		"max_action_points": max_action_points,
 		"day": day,
@@ -1827,6 +1957,12 @@ func from_dict(data: Dictionary) -> void:
 	gold = maxi(0, int(data.get("gold", 300)))
 	manastone = maxi(0, int(data.get("manastone", 2)))
 	iron_ore = maxi(0, int(data.get("iron_ore", 45)))
+	forge_stock = INITIAL_FORGE_STOCK.duplicate()
+	var fs = data.get("forge_stock", {})
+	if fs is Dictionary:
+		for key in forge_stock:
+			forge_stock[key] = maxi(0, int(fs.get(key, forge_stock[key])))
+
 	max_action_points = maxi(1, int(data.get("max_action_points", 3)))
 	action_points = maxi(0, int(data.get("action_points", max_action_points)))
 	day = maxi(1, int(data.get("day", 1)))
@@ -1899,7 +2035,12 @@ func from_dict(data: Dictionary) -> void:
 	buildings = BuildingDb.default_levels()
 	var b_data: Dictionary = data.get("buildings", {})
 	for k in b_data:
-		buildings[k] = int(b_data[k])
+		var key := str(k)
+		if key == "영웅숙소": continue # 구 저장 파일에서만 사용
+		buildings[key] = int(b_data[k])
+	var lodge_lv := clampi(maxi(int(b_data.get("영웅숙소",1)),maxi(int(buildings.get("용병숙소",1)),int(buildings.get("주점",1)))),1,5)
+	buildings["용병숙소"] = lodge_lv
+	buildings["주점"] = lodge_lv
 
 	death_log.clear()
 	var d_data: Array = data.get("death_log", [])
@@ -1936,9 +2077,31 @@ func from_dict(data: Dictionary) -> void:
 		if pm.status != Mercenary.Status.DEAD and roster.has(pm):
 			cleaned_party.append(pm)
 	party = cleaned_party
+	normalize_party_formation()
 	pending_homeless_count = homeless_excess_count()
 
-	last_result = {}
+	last_result = _unpack_result(data.get("return_result",{}))
+	var codec = load("res://scripts/core/dungeon_checkpoints.gd")
+	dungeon_resume={}
+	var decoded: Dictionary = codec.decode_record(str(data.get("expedition_v1","")))
+	if codec.valid_record(decoded) and not party.is_empty():
+		dungeon_resume=decoded
+	is_boss_expedition = bool(data.get("is_boss_expedition", false))
+	pending_ending = data.get("pending_ending", {}).duplicate(true) if data.get("pending_ending", {}) is Dictionary else {}
+	saved_location = str(data.get("saved_location", SCENE_ESTATE))
+	if data.has("rng_seed") and data.has("rng_state"):
+		_rng.seed = str(data.rng_seed).to_int()
+		_rng.state = str(data.rng_state).to_int()
+	if dungeon_resume.is_empty() and last_result.is_empty():
+		# Older slots have no room data: release stranded deployed mercenaries
+		# without adding loot, inventing a checkpoint or resurrecting fallen units.
+		is_boss_expedition = false
+		for merc in roster:
+			if merc.status == Mercenary.Status.ON_EXPEDITION:
+				merc.status = Mercenary.Status.READY if merc.hp > 0 else Mercenary.Status.MISSING
+		for merc in party.duplicate():
+			if merc.status != Mercenary.Status.READY:
+				party.erase(merc)
 	_suppress_signals = false
 
 	# 변경 시그널 일괄 방출

@@ -12,7 +12,8 @@ static var _bg_tex: Texture2D = null
 static var _boss_bg_tex: Texture2D = null
 
 func _ready() -> void:
-	set_process(true)
+	add_to_group("eradel_motion_clients")
+	_sync_motion_preference(UiKit.still_motion)
 	texture_filter = CanvasItem.TEXTURE_FILTER_NEAREST
 	if _bg_tex == null and ResourceLoader.exists(BG_NORMAL_PATH):
 		_bg_tex = load(BG_NORMAL_PATH)
@@ -27,6 +28,10 @@ func set_boss_background(is_beastmen_boss: bool) -> void:
 		_boss_bg_tex = load(BG_BEASTMEN_BOSS_PATH)
 	_active_bg_tex = _boss_bg_tex if (is_beastmen_boss and _boss_bg_tex != null) else _bg_tex
 	queue_redraw()
+
+func _sync_motion_preference(still: bool) -> void:
+	set_process(not still)
+	if still: queue_redraw()
 
 func _process(delta: float) -> void:
 	anim_time += delta

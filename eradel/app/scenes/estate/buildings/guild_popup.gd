@@ -12,7 +12,7 @@ func populate(vbox: VBoxContainer) -> void:
 	var center_col: VBoxContainer = ui["center"]
 	var iv: VBoxContainer = ui["right"]
 
-	# 해고 기능은 영웅숙소로 이관되었으므로 좌측 로스터는 생존 용병 열람 전용으로 표시한다.
+	# 해고 기능은 용병숙소로 이관되었으므로 좌측 로스터는 생존 용병 열람 전용으로 표시한다.
 	rv.add_child(UiKit.merc_roster_list(alive_list, {
 		"empty_text": "현재 고용된 용병이 없습니다.\n우측에서 확률 모집으로 모험가를 영입하세요.",
 		"card_opts_fn": func(_m: Mercenary, _idx: int) -> Dictionary:
@@ -55,7 +55,7 @@ func populate(vbox: VBoxContainer) -> void:
 		rates_h.add_child(card)
 
 	var guild_lv: int = GameState.building_level("용병모집소")
-	var lodge_lv: int = GameState.building_level("영웅숙소")
+	var lodge_lv: int = GameState.building_level("용병숙소")
 	var max_turn: int = GameState.max_recruits_per_turn()
 	var rem_turn: int = GameState.remaining_recruits_this_turn()
 	var bonus_hp: int = GameState.guild_recruit_hp_bonus()
@@ -66,7 +66,7 @@ func populate(vbox: VBoxContainer) -> void:
 	iv.add_child(UiKit.divider())
 	iv.add_child(UiKit.label("FACILITY BONUS:", 11, UiKit.GOLD))
 	iv.add_child(UiKit.label("• 용병모집소 Lv.%d: 신규 HP +%d · 턴당 %d명" % [guild_lv, bonus_hp, max_turn], 11, UiKit.GREEN))
-	iv.add_child(UiKit.label("• 영웅숙소 Lv.%d 최대 정원: %d / %d명" % [lodge_lv, alive_list.size(), cap], 11, UiKit.RED if alive_list.size() >= cap else UiKit.TEXT2))
+	iv.add_child(UiKit.label("• 용병숙소 Lv.%d 최대 정원: %d / %d명" % [lodge_lv, alive_list.size(), cap], 11, UiKit.RED if alive_list.size() >= cap else UiKit.TEXT2))
 	if GameState.active_curses.has("curse_ashen_blood"):
 		iv.add_child(UiKit.label("• [잿빛 혈흔] 신규 모집 최대 HP -10%", 11, UiKit.RED.lightened(0.2)))
 
@@ -126,6 +126,7 @@ func _do_recruit(count: int) -> void:
 	var hired := GameState.recruit_random(count)
 	if hired.is_empty():
 		var chk := GameState.can_recruit_random(count)
+		desk_beat("recruit","blocked")
 		notice = "모집 실패: %s" % str(chk.get("reason", "조건 미충족"))
 		rebuild()
 		return
@@ -137,5 +138,6 @@ func _do_recruit(count: int) -> void:
 		for m in hired:
 			summary_parts.append("[%s]%s" % [m.grade, m.merc_name])
 		notice = "%d명 모집 완료: %s" % [hired.size(), ", ".join(summary_parts)]
+	desk_beat("recruit_many" if hired.size()>1 else "recruit","done")
 	estate.village.rebuild()
 	rebuild()

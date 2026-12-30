@@ -72,7 +72,7 @@ func _rebuild() -> void:
 	for m in alive:
 		grid.add_child(_merc_card(m, true))
 
-	# 과거 사망 및 실종 영웅 기록
+	# 과거 사망 및 실종 용병 기록
 	if GameState.death_log.size() > 0:
 		content.add_child(UiKit.label("사망 / 실종 기록 (%d)" % GameState.death_log.size(), 11, UiKit.RED))
 		var recent := GameState.death_log.slice(maxi(0, GameState.death_log.size() - 3))

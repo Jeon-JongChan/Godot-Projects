@@ -71,11 +71,15 @@ func populate(vbox: VBoxContainer) -> void:
 			up_btn.disabled = not can_up
 			up_btn.pressed.connect(func():
 				if GameState.upgrade_building(bn):
+					desk_beat("upgrade","done")
 					notice = "%s 시설을 Lv.%d(으)로 증축 완료했습니다!" % [bn, blv + 1]
 					estate.village.rebuild()
 					var sm = estate.get_node_or_null("/root/SaveManager")
 					if sm != null and sm.has_method("auto_save"):
 						sm.auto_save()
+					rebuild()
+				else:
+					desk_beat("upgrade","blocked")
 					rebuild()
 			)
 			bh.add_child(up_btn)

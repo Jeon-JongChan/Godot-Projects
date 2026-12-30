@@ -12,6 +12,7 @@ var gameplay := {
 	"show_tooltips": true,    # ON / OFF
 	"text_speed": 1,          # 1, 2, 4
 	"always_show_hp": true,   # ON / OFF
+	"reduced_motion": false, # 이동·확대·섬광 대신 글자와 정적 표식
 	"screen_shake": true,     # ON / OFF
 	"photosensitivity": false,# ON / OFF (광과민성 보호: ON 시 화면흔들림 강제 OFF)
 }
@@ -132,6 +133,9 @@ func apply_gameplay() -> void:
 	# 광과민성 보호가 켜져 있으면 화면 흔들림을 강제 비활성화
 	if gameplay.get("photosensitivity", false):
 		gameplay["screen_shake"] = false
+	UiKit.still_motion = bool(gameplay.get("reduced_motion", false)) or bool(gameplay.get("photosensitivity", false))
+	if is_inside_tree():
+		get_tree().call_group("eradel_motion_clients", "_sync_motion_preference", UiKit.still_motion)
 	settings_changed.emit("gameplay")
 
 

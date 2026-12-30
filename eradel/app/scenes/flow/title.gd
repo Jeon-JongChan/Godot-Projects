@@ -196,12 +196,10 @@ func _show_difficulty_dialog(empty_slot: int) -> void:
 			_close_difficulty_dialog()
 			var gs = _game_state
 			var sm = _save_manager
-			if gs != null:
-				gs.new_game(chosen)
-			if sm != null:
-				sm.save_slot(empty_slot, "영주 #%d" % empty_slot)
-			if gs != null:
+			if gs != null and sm != null and sm.start_new_slot(empty_slot, chosen):
 				UiKit.transition_to_scene(self, gs.SCENE_ESTATE)
+			else:
+				_show_slot_start_failed()
 		)
 		vbox.add_child(btn)
 		if first_btn == null:
@@ -328,3 +326,13 @@ func _show_slots_full_dialog() -> void:
 	_slot_full_alert = dim
 	UiKit.animate_modal_in(box)
 	ok_btn.grab_focus()
+
+
+func _show_slot_start_failed() -> void:
+	var alert := AcceptDialog.new()
+	alert.title = "새 게임을 시작하지 못했습니다"
+	alert.dialog_text = "기존 저장 기록은 유지되었습니다. 저장 공간을 확인하거나 다른 빈 슬롯을 선택하세요."
+	add_child(alert)
+	alert.confirmed.connect(alert.queue_free)
+	alert.canceled.connect(alert.queue_free)
+	alert.popup_centered()

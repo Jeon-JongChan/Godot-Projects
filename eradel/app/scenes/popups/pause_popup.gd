@@ -38,7 +38,7 @@ func _build_ui() -> void:
 	root.add_child(center)
 
 	var panel := UiKit.panel(UiKit.BG2, UiKit.GOLD, 12)
-	panel.custom_minimum_size = Vector2(380, 340)
+	panel.custom_minimum_size = Vector2(380,340).min(get_viewport().get_visible_rect().size-Vector2(20,20))
 	center.add_child(panel)
 
 	var vbox := VBoxContainer.new()
@@ -129,8 +129,7 @@ func _build_quit_confirm_modal(parent: Control) -> void:
 	var btn_confirm := UiKit.primary_button("저장 후 종료", UiKit.RED)
 	btn_confirm.custom_minimum_size = Vector2(140, 38)
 	btn_confirm.pressed.connect(func():
-		GameState.save_game()
-		get_tree().paused = false
+		if not _try_save(): return
 		get_tree().quit()
 	)
 	btn_row.add_child(btn_confirm)
@@ -151,14 +150,29 @@ func _open_settings() -> void:
 
 
 ## 진행 상황을 저장하고 타이틀(메인메뉴) 화면으로 전환한다.
-func _save_and_go_title() -> void:
-	# 1. 게임 상태 저장 시도 (실패하더라도 메인메뉴 이동이 차단되지 않도록 보호)
-	if GameState != null and GameState.has_method("save_game"):
-		GameState.save_game()
+func _try_save() -> bool:
+	var active:=get_tree().current_scene
+	if active != null and active.has_method("prepare_manual_save"): active.prepare_manual_save()
+	if GameState.save_game():
+		if active != null and active.has_method("prepare_checkpoint_exit"):
+			active.prepare_checkpoint_exit()
+		return true
+	if is_instance_valid(_confirm_modal): _confirm_modal.hide()
+	var alert:=AcceptDialog.new()
+	alert.title="저장 실패"
+	alert.dialog_text="기록을 저장하지 못해 게임을 닫지 않았습니다. 저장 공간을 확인하고 다시 시도하세요."
+	alert.confirmed.connect(alert.queue_free)
+	add_child(alert)
+	alert.popup_centered()
+	return false
 
-	# 2. 일시정지 해제 및 타이틀 씬으로 안전하게 전환 (지연 호출을 통해 트리 busy 경고 방지)
+func _save_and_go_title() -> void:
+	if not _try_save(): return
+
+	# No resumed gameplay frame may occur after commit but before leaving the scene.
 	var tree := get_tree()
 	if tree != null:
-		tree.paused = false
-		tree.call_deferred("change_scene_to_file", GameState.SCENE_TITLE)
-	queue_free()
+		(func():
+			if tree.change_scene_to_file(GameState.SCENE_TITLE) == OK:
+				tree.paused = false
+		).call_deferred()

@@ -20,9 +20,10 @@ func select_tab(tab_id: String) -> void:
 func populate(vbox: VBoxContainer) -> void:
 	var unres := _unresolved_relics_sorted()
 	# 상단 3탭 바
-	var tab_bar := HBoxContainer.new()
+	var tab_bar := HFlowContainer.new()
 	tab_bar.add_theme_constant_override("separation", 8)
 	vbox.add_child(tab_bar)
+	if _active_tab!="rite": vbox.add_child(desk_strip())
 
 	var tabs := [
 		{"id": "relics", "label": "🕯️ 유품 처리 (%d)" % unres.size(), "color": UiKit.RED if not unres.is_empty() else UiKit.GOLD},
@@ -38,6 +39,7 @@ func populate(vbox: VBoxContainer) -> void:
 		var cur_tid: String = tid
 		btn.pressed.connect(func():
 			_active_tab = cur_tid
+			desk_beat({"relics":"relics","rite":"honor","chronicle":"chronicle"}[cur_tid])
 			rebuild()
 		)
 		tab_bar.add_child(btn)
@@ -77,7 +79,7 @@ func _populate_relics_tab(vbox: VBoxContainer, unres: Array[Dictionary]) -> void
 	elif unres.is_empty():
 		_selected_relic_id = ""
 
-	var split := HBoxContainer.new()
+	var split:BoxContainer=VBoxContainer.new() if estate.get_viewport_rect().size.x<800 else HBoxContainer.new()
 	split.add_theme_constant_override("separation", 14)
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_child(split)
@@ -121,6 +123,7 @@ func _populate_relics_tab(vbox: VBoxContainer, unres: Array[Dictionary]) -> void
 			var cur_rid: String = rid
 			btn_item.pressed.connect(func():
 				_selected_relic_id = cur_rid
+				desk_beat("relics")
 				rebuild()
 			)
 			list_v.add_child(btn_item)
@@ -153,10 +156,10 @@ func _populate_relics_tab(vbox: VBoxContainer, unres: Array[Dictionary]) -> void
 
 	rv.add_child(UiKit.title("✝ [%s] %s · %s Lv.%d (등급 배율 ×%.1f)" % [r_grade, r_name, r_job, r_lv, g_mult], 16, UiKit.GOLD2))
 	if GameState.brand_stacks >= 6:
-		rv.add_child(UiKit.label("⚠ [타락한 영주 (낙인 %d스택)] 정식 추모 및 영지 회복 커맨드 회복량 -50%" % GameState.brand_stacks, 11, UiKit.RED))
+		rv.add_child(UiKit.label("⚠ [타락한 영주 (낙인 %d스택)] 정식 추모 및 영지 회복 커맨드 회복량 -50%%" % GameState.brand_stacks, 11, UiKit.RED))
 
 	# ── 주요 카드 3종 고정 배치 ──
-	var cards_h := HBoxContainer.new()
+	var cards_h:BoxContainer=VBoxContainer.new() if estate.get_viewport_rect().size.x<800 else HBoxContainer.new()
 	cards_h.add_theme_constant_override("separation", 10)
 	cards_h.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	rv.add_child(cards_h)
@@ -179,6 +182,7 @@ func _populate_relics_tab(vbox: VBoxContainer, unres: Array[Dictionary]) -> void
 	btn_formal.disabled = not can_formal
 	btn_formal.pressed.connect(func():
 		if GameState.memorialize_relic(r_id, false):
+			desk_beat("formal","done")
 			estate.play_soul_feedback(false)
 			notice = "%s의 유품을 정식 추모했습니다. (민심 +%d, 스트레스 -%d)" % [r_name, int(restore_vals["morale"]), int(restore_vals["stress"])]
 			rebuild()
@@ -248,6 +252,7 @@ func _populate_relics_tab(vbox: VBoxContainer, unres: Array[Dictionary]) -> void
 		]
 		estate.open_confirm_modal("약식 안치 확인 (0G)", p_body, "약식 안치 확정", UiKit.GOLD, func():
 			if GameState.memorialize_relic(r_id, true):
+				desk_beat("pauper","done")
 				notice = "%s의 유품을 약식 안치했습니다. (민심 -2)" % r_name
 				rebuild()
 		)
@@ -299,6 +304,7 @@ func _confirm_exploit(rel: Dictionary, mode: String, gain_summary: String) -> vo
 			# 총 스트레스 100 이상 치명적 몰락 시 후속 rebuild()를 생략해 estate._on_game_over() 전환을 보호한다.
 			if GameState.total_stress() >= GameState.MAX_STRESS or not GameState.pending_succession_summary.is_empty():
 				return
+			desk_beat("exploit_seal" if mode==GameState.RELIC_STATE_EXPLOITED_SUPPRESS else "exploit_buff","risk")
 			notice = "%s의 원혼을 착취했습니다. (%s · 낙인 %d스택)" % [r_name, gain_summary, GameState.brand_stacks]
 			rebuild()
 	)
@@ -307,7 +313,7 @@ func _confirm_exploit(rel: Dictionary, mode: String, gain_summary: String) -> vo
 ## [헌화 의식] 탭: 기존 50G 영령 추모 헌화 의식(EstateCommand) UI를 제공한다.
 func _populate_rite_tab(vbox: VBoxContainer) -> void:
 	var honor_cmd: EstateCommand = EstateCommand.catalog("memorial")[0]
-	var ui := UiKit.three_column_modal(vbox, "FALLEN HEROES (%d위)" % GameState.death_log.size(), "MEMORIAL RITE")
+	var ui := UiKit.three_column_modal(vbox, "FALLEN MERCENARIES (%d위)" % GameState.death_log.size(), "MEMORIAL RITE")
 	var rv: VBoxContainer = ui["left"]
 	var center_col: VBoxContainer = ui["center"]
 	var iv: VBoxContainer = ui["right"]
@@ -322,7 +328,7 @@ func _populate_rite_tab(vbox: VBoxContainer) -> void:
 	scroll.add_child(list)
 
 	if GameState.death_log.is_empty():
-		list.add_child(UiKit.label("✨ 희생된 영웅이 없습니다.\n모든 원정대가 무사 귀환했습니다.", 11, UiKit.GREEN))
+		list.add_child(UiKit.label("✨ 희생된 용병이 없습니다.\n모든 원정대가 무사 귀환했습니다.", 11, UiKit.GREEN))
 	else:
 		for rec in GameState.death_log:
 			var row := UiKit.panel(UiKit.BG3, UiKit.RED, 6)
@@ -373,7 +379,7 @@ func _populate_chronicle_tab(vbox: VBoxContainer) -> void:
 		vbox.add_child(UiKit.label("아직 에라델의 잿빛 돌비에 새겨진 이름이 없습니다.", 12, UiKit.TEXT3))
 		return
 
-	var split := HBoxContainer.new()
+	var split:BoxContainer=VBoxContainer.new() if estate.get_viewport_rect().size.x<800 else HBoxContainer.new()
 	split.add_theme_constant_override("separation", 12)
 	split.size_flags_vertical = Control.SIZE_EXPAND_FILL
 	vbox.add_child(split)

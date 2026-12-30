@@ -41,7 +41,7 @@ func _ready() -> void:
 
 	# 메인 패널
 	var panel := UiKit.panel(UiKit.BG2, UiKit.BORDER2, 12)
-	panel.custom_minimum_size = Vector2(680, 520)
+	panel.custom_minimum_size = Vector2(680,520).min(get_viewport_rect().size-Vector2(28,28))
 	center.add_child(panel)
 
 	var main_vbox := VBoxContainer.new()
@@ -87,6 +87,8 @@ func _ready() -> void:
 	main_vbox.add_child(content_area)
 
 	var scroll := ScrollContainer.new()
+	scroll.follow_focus=true
+	scroll.horizontal_scroll_mode=ScrollContainer.SCROLL_MODE_DISABLED
 	scroll.size_flags_horizontal = SIZE_EXPAND_FILL
 	scroll.size_flags_vertical = SIZE_EXPAND_FILL
 	content_area.add_child(scroll)
@@ -192,6 +194,22 @@ func _build_gameplay_tab() -> Control:
 			_sm.apply_gameplay()
 	))
 
+	# The row is discoverable with the keyboard. Set does not erase the player's separate shake preference.
+	var motion_row := _create_checkbox_row("모션 줄이기", _sm.gameplay.get("reduced_motion", false) if _sm != null else false, func(checked):
+		if _sm != null:
+			_sm.gameplay["reduced_motion"] = checked
+			_sm.apply_gameplay()
+			_sm.save_settings()
+	)
+	var motion_cb: CheckBox = motion_row.get_meta("checkbox")
+	motion_cb.name = "ReducedMotion"
+	motion_cb.accessibility_name = "모션 줄이기"
+	motion_cb.tooltip_text = "줌, 흔들림, 섬광을 줄입니다. 행동 결과는 글과 고정 표식으로 확인할 수 있습니다."
+	vbox.add_child(motion_row)
+	var motion_note := UiKit.label("줌·흔들림·섬광 대신 고정 표식과 결과 문구를 표시합니다.", 12, UiKit.TEXT2)
+	motion_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	vbox.add_child(motion_note)
+
 	# ST-G5: 화면 흔들림 효과
 	var shake_row = _create_checkbox_row("화면 흔들림 연출 (카메라 셰이크)", _sm.gameplay.get("screen_shake", true) if _sm != null else true, func(checked):
 		if _sm != null:
@@ -200,6 +218,7 @@ func _build_gameplay_tab() -> Control:
 			_sm.apply_gameplay()
 	)
 	var shake_cb: CheckBox = shake_row.get_meta("checkbox")
+	shake_cb.disabled = bool(_sm.gameplay.get("photosensitivity", false)) if _sm != null else false
 	vbox.add_child(shake_row)
 
 	# ST-G6: 광과민성 보호
@@ -208,8 +227,9 @@ func _build_gameplay_tab() -> Control:
 			_sm.gameplay["photosensitivity"] = checked
 			_sm.save_settings()
 			_sm.apply_gameplay()
-		if checked and shake_cb != null:
-			shake_cb.button_pressed = false
+		if shake_cb != null:
+			shake_cb.disabled = checked
+			if checked: shake_cb.set_pressed_no_signal(false)
 	))
 
 	return vbox
@@ -408,6 +428,7 @@ func _build_audio_tab() -> Control:
 		if _sm != null:
 			_sm.audio["subtitles"] = checked
 			_sm.save_settings()
+			_sm.settings_changed.emit("audio")
 	))
 
 	return vbox
@@ -597,7 +618,8 @@ func _create_checkbox_row(title_text: String, initial_val: bool, on_changed: Cal
 	row.add_child(lbl)
 
 	var cb := CheckBox.new()
-	cb.focus_mode = FOCUS_NONE
+	cb.focus_mode = FOCUS_ALL
+	cb.accessibility_name = title_text
 	cb.button_pressed = initial_val
 	cb.add_theme_icon_override("unchecked", _get_unchecked_icon())
 	cb.add_theme_icon_override("checked", _get_checked_icon())
@@ -613,7 +635,8 @@ func _create_slider_row(label_text: String, initial_val: float, min_val: float, 
 	row.add_theme_constant_override("separation", 16)
 
 	var lbl := UiKit.label(label_text, 14, UiKit.TEXT)
-	lbl.custom_minimum_size = Vector2(160, 0)
+	lbl.custom_minimum_size = Vector2(clampf(get_viewport_rect().size.x*0.20,72,160),0)
+	lbl.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	row.add_child(lbl)
 
 	var slider := HSlider.new()
@@ -643,7 +666,8 @@ func _create_dropdown_row(label_text: String, options: Array, selected_idx: int,
 	row.add_theme_constant_override("separation", 16)
 
 	var lbl := UiKit.label(label_text, 14, UiKit.TEXT)
-	lbl.custom_minimum_size = Vector2(160, 0)
+	lbl.custom_minimum_size = Vector2(clampf(get_viewport_rect().size.x*0.20,72,160),0)
+	lbl.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	row.add_child(lbl)
 
 	var opt_btn := OptionButton.new()
@@ -664,7 +688,8 @@ func _create_radio_row(label_text: String, items: Array, current_val, on_changed
 	row.add_theme_constant_override("separation", 12)
 
 	var lbl := UiKit.label(label_text, 14, UiKit.TEXT)
-	lbl.custom_minimum_size = Vector2(160, 0)
+	lbl.custom_minimum_size = Vector2(clampf(get_viewport_rect().size.x*0.20,72,160),0)
+	lbl.autowrap_mode=TextServer.AUTOWRAP_WORD_SMART
 	row.add_child(lbl)
 
 	var btns_box := HBoxContainer.new()

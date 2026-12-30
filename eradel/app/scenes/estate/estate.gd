@@ -2,6 +2,8 @@ class_name EstateWorld
 extends Control
 
 const VillageVisuals = preload("res://scripts/village_visuals.gd")
+const Keyboard = preload("res://scenes/estate/village/estate_keyboard.gd")
+var keyboard: Keyboard
 
 ## 영지 메인 화면 — 클래시 오브 클랜 / 다키스트 던전 스타일의 2.5D 마을 월드 및 대형 건물 팝업 시스템.
 ## 기획 문서(면기본 메인화.docx) 반영:
@@ -31,12 +33,18 @@ var _drag_moved_distance: float = 0.0
 
 var _is_dragging_scrollbar: bool = false
 var _is_zooming: bool = false
+var _camera_tween: Tween
+var _closing_fade: Tween
+var _closing_modal: Control
+
 var _view_fsm: StateMachine = StateMachine.new()
 var _active_modal: Control = null
 var _current_open_def: Dictionary = {}
 var _active_blacksmith_canvas: Control = null
 var _roster_dock_expanded: bool = true
 var _roster_dock_panel: Control = null
+var _pan_left: Button
+var _pan_right: Button
 
 # ── 노드 참조 ([업데이트 메서드] 대상 컬렉션 포함) ──
 var village: EstateVillage
@@ -58,6 +66,8 @@ var _village_dirty: bool = false
 var _game_over_transitioning: bool = false
 var _status_Row_holder: HBoxContainer
 var _scroll_track: Panel
+var _street_footer: VBoxContainer
+var _street_track_host: Control
 var _scroll_thumb: Panel
 var _scroll_track_width: float = 880.0
 var _scroll_track_height: float = 26.0
@@ -67,10 +77,12 @@ var _atmosphere_overlay: ColorRect = null
 func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	_setup_view_fsm()
+	keyboard=Keyboard.new(self)
 
 	# 1~3. 마을 월드 컨테이너·지형·건물 레이어 (EstateVillage 가 구성)
 	village = EstateVillage.new(self)
 	village.build_world()
+	SettingsManager.settings_changed.connect(_on_estate_preference)
 
 	# 4. 상단 HUD·하단 스크롤바 레이어(layer=1) 및 건물 대형 모달 전용 상위 레이어(layer=20)
 	_hud_layer = CanvasLayer.new()
@@ -83,6 +95,9 @@ func _ready() -> void:
 	_sfx_player = AudioStreamPlayer.new()
 	add_child(_sfx_player)
 	_build_hud()
+	get_viewport().size_changed.connect(_fit_nav_and_roster)
+	get_viewport().size_changed.connect(_refresh_keyboard_focus_after_resize)
+	_fit_nav_and_roster.call_deferred()
 	_maybe_show_unseen_succession_banner()
 	call_deferred("_maybe_show_homeless_warning")
 
@@ -115,11 +130,13 @@ func _setup_view_fsm() -> void:
 ## [업데이트 메서드] 단일 중앙 게임 루프에서 지형·건물·내부 쇼케이스·말풍선·카메라를 일괄 갱신한다.
 func _process(delta: float) -> void:
 	# 대형 모달이 열려 배경 월드가 가려진 동안에는 불필요한 마을 배경 틱/재드로우를 건너뛴다.
+	if get_tree().paused:return
+	if keyboard!=null:keyboard.enforce_modal_scope()
 	if not _view_fsm.is_in(ViewState.MODAL_OPEN):
 		village.tick(delta)
-	if is_instance_valid(_active_interior_canvas):
+	if not UiKit.still_motion and is_instance_valid(_active_interior_canvas):
 		_active_interior_canvas.update_tick(delta)
-	if is_instance_valid(_active_blacksmith_canvas) and _active_blacksmith_canvas.has_method("update_tick"):
+	if not UiKit.still_motion and is_instance_valid(_active_blacksmith_canvas) and _active_blacksmith_canvas.has_method("update_tick"):
 		_active_blacksmith_canvas.update_tick(delta)
 
 	if not _view_fsm.is_in(ViewState.BROWSING):
@@ -133,11 +150,11 @@ func _process(delta: float) -> void:
 		move_dir += 1.0
 
 	if move_dir != 0.0:
-		_target_scroll_x = clampf(_target_scroll_x + move_dir * 1100.0 * delta, 0.0, MAX_SCROLL_X)
+		_target_scroll_x = clampf(_target_scroll_x + move_dir * 1100.0 * delta, 0.0, scroll_limit())
 
 	# 부드러운 카메라 감속 보간(Lerp)
 	if absf(_current_scroll_x - _target_scroll_x) > 0.3:
-		_current_scroll_x = lerpf(_current_scroll_x, _target_scroll_x, 12.0 * delta)
+		_current_scroll_x = _target_scroll_x if village.quiet_motion() else lerpf(_current_scroll_x, _target_scroll_x, 12.0 * delta)
 		_update_scroll_position()
 
 
@@ -154,6 +171,19 @@ func try_handle_cancel() -> bool:
 
 ## 마우스 드래그 패닝, 마우스 휠 스크롤, ESC 팝업 닫기 입력 처리
 func _input(event: InputEvent) -> void:
+	if get_tree().paused:return
+	if event is InputEventKey and event.pressed and not event.echo:
+		if event.keycode==KEY_TAB or event.is_action_pressed("ui_focus_next") or event.is_action_pressed("ui_focus_prev"):
+			get_viewport().set_input_as_handled()
+			if not _is_zooming:keyboard.tab(event.shift_pressed or event.is_action_pressed("ui_focus_prev"))
+			return
+		if _view_fsm.is_in(ViewState.BROWSING) and keyboard.focus_scope()==null:
+			if event.keycode in [KEY_ENTER,KEY_KP_ENTER,KEY_SPACE] or event.is_action_pressed("ui_accept"):
+				if keyboard.activate_focused_building():
+					get_viewport().set_input_as_handled()
+					return
+	# On real pointer input, restore the temporarily hidden roster without changing preference.
+	if event is InputEventMouseButton and event.pressed and event.button_index in [MOUSE_BUTTON_WHEEL_UP,MOUSE_BUTTON_WHEEL_DOWN] and keyboard.focus_scope()==null:keyboard.restore_dock()
 	if is_instance_valid(_confirm_overlay):
 		if event.is_action_pressed("ui_cancel") or (event is InputEventKey and event.pressed and event.keycode == KEY_ESCAPE):
 			get_viewport().set_input_as_handled()
@@ -171,10 +201,10 @@ func _input(event: InputEvent) -> void:
 
 	if event is InputEventMouseButton:
 		if event.button_index == MOUSE_BUTTON_WHEEL_UP and event.pressed:
-			_target_scroll_x = clampf(_target_scroll_x - 150.0, 0.0, MAX_SCROLL_X)
+			_target_scroll_x = clampf(_target_scroll_x - 150.0, 0.0, scroll_limit())
 			get_viewport().set_input_as_handled()
 		elif event.button_index == MOUSE_BUTTON_WHEEL_DOWN and event.pressed:
-			_target_scroll_x = clampf(_target_scroll_x + 150.0, 0.0, MAX_SCROLL_X)
+			_target_scroll_x = clampf(_target_scroll_x + 150.0, 0.0, scroll_limit())
 			get_viewport().set_input_as_handled()
 		elif event.button_index == MOUSE_BUTTON_LEFT:
 			if event.pressed:
@@ -193,7 +223,8 @@ func _input(event: InputEvent) -> void:
 			var dx: float = _drag_start_mouse_x - event.position.x
 			_drag_moved_distance = maxf(_drag_moved_distance, absf(dx))
 			if _drag_moved_distance > 6.0:
-				_target_scroll_x = clampf(_drag_start_scroll_x + dx, 0.0, MAX_SCROLL_X)
+				keyboard.restore_dock()
+				_target_scroll_x = clampf(_drag_start_scroll_x + dx, 0.0, scroll_limit())
 				_current_scroll_x = _target_scroll_x
 				_update_scroll_position()
 		elif _is_dragging_scrollbar:
@@ -202,11 +233,15 @@ func _input(event: InputEvent) -> void:
 
 
 ## 월드 카메라 X좌표와 하단 스크롤바 노란색 뷰포트 핸들 동기화
+func scroll_limit() -> float:
+	return maxf(0.0, WORLD_WIDTH - get_viewport_rect().size.x)
+
 func _update_scroll_position() -> void:
 	village.world_container.position.x = -_current_scroll_x
+	village.sync_view()
 
 	if _scroll_thumb != null and _scroll_track != null:
-		var ratio := clampf(_current_scroll_x / MAX_SCROLL_X, 0.0, 1.0)
+		var ratio := clampf(_current_scroll_x / maxf(1.0,scroll_limit()), 0.0, 1.0)
 		var max_thumb_x := _scroll_track_width - _scroll_thumb.size.x
 		_scroll_thumb.position.x = ratio * max_thumb_x
 
@@ -260,23 +295,61 @@ func _zoom_out_and_return() -> void:
 	if _active_modal != null:
 		var closing_modal := _active_modal
 		_active_modal = null
-		if DisplayServer.get_name() == "headless":
+		if village.quiet_motion() or DisplayServer.get_name() == "headless":
 			closing_modal.queue_free()
 		else:
-			var ftw := create_tween()
-			ftw.tween_property(closing_modal, "modulate:a", 0.0, 0.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
-			ftw.tween_callback(closing_modal.queue_free)
+			_closing_modal=closing_modal
+			_closing_fade=closing_modal.create_tween()
+			_closing_fade.tween_property(closing_modal,"modulate:a",0.0,.12).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_IN)
+			_closing_fade.tween_callback(closing_modal.queue_free)
 	_active_interior_canvas = null
 	_interior_canvas = null
 	_active_blacksmith_canvas = null
 	_current_open_def = {}
 
 	_view_fsm.go(ViewState.ZOOMING_OUT)
-	var tw := create_tween().set_parallel(true).set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
-	tw.tween_property(village.world_container, "scale", Vector2.ONE, 0.32)
-	tw.chain().tween_callback(func():
-		_view_fsm.go(ViewState.BROWSING)
-	)
+	if village.quiet_motion():
+		_finish_zoom_out()
+		return
+	_camera_tween=create_tween().set_trans(Tween.TRANS_CUBIC).set_ease(Tween.EASE_OUT)
+	_camera_tween.tween_property(village.world_container,"scale",Vector2.ONE,.32)
+	_camera_tween.tween_callback(_finish_zoom_out)
+
+func _finish_zoom_out() -> void:
+	if not _view_fsm.is_in(ViewState.ZOOMING_OUT):return
+	village.world_container.scale=Vector2.ONE
+	_view_fsm.go(ViewState.BROWSING)
+	village.sync_view()
+	keyboard.return_origin.call_deferred()
+
+func _on_estate_preference(category:String) -> void:
+	if category!="gameplay" or village==null:return
+	village.sync_view()
+	if not village.quiet_motion():return
+	village.stop_hover_motion()
+	if is_instance_valid(_closing_modal):
+		if _closing_fade and _closing_fade.is_valid():_closing_fade.kill()
+		_closing_modal.queue_free()
+		_closing_modal=null
+	if _camera_tween and _camera_tween.is_valid():_camera_tween.kill()
+	if _view_fsm.is_in(ViewState.ZOOMING_IN):
+		village.finish_zoom_in(true)
+	elif _view_fsm.is_in(ViewState.ZOOMING_OUT):
+		_finish_zoom_out()
+	if _view_fsm.is_in(ViewState.BROWSING):
+		_current_scroll_x=_target_scroll_x
+		_update_scroll_position()
+	else:
+		village.world_container.scale=Vector2.ONE
+		village.sync_view()
+	if is_instance_valid(_active_modal):
+		var frame=_active_modal.find_child("BuildingFrame",true,false)
+		if is_instance_valid(frame):
+			if frame.has_meta("desk_fade"):
+				var fade=frame.get_meta("desk_fade")
+				if fade is Tween and fade.is_valid():fade.kill()
+				frame.remove_meta("desk_fade")
+			frame.modulate.a=1.0
 
 
 # ── 상단 HUD 및 하단 노란색 창 1칸 스크롤바 빌드 (한 번만 호출. 값이 바뀌는 상단바·로스터 덱은 시그널로 각자 갱신) ──
@@ -284,16 +357,20 @@ func _build_hud() -> void:
 	if is_instance_valid(_atmosphere_overlay):
 		_hud_layer.move_child(_atmosphere_overlay, 0)
 
-	# 1~2. 상단바와 우측 영웅 로스터 덱 (이후 상태 변동 시 각각 따로 다시 그린다)
+	# 1~2. 상단바와 우측 용병 로스터 덱 (이후 상태 변동 시 각각 따로 다시 그린다)
 	_rebuild_top_bar()
 	_rebuild_roster_dock()
 
 	# 3. 화면 양 끝단 카메라 스크롤 화살표 버튼
 	var btn_left := Button.new()
+	btn_left.name = "PanLeft"
+	_pan_left = btn_left
 	btn_left.text = "‹"
 	btn_left.custom_minimum_size = Vector2(38, 68)
 	btn_left.position = Vector2(10, (VIEWPORT_HEIGHT - 68) * 0.5)
-	btn_left.focus_mode = FOCUS_NONE
+	btn_left.focus_mode = FOCUS_ALL
+	btn_left.accessibility_name="마을 서쪽으로 이동"
+	btn_left.add_theme_stylebox_override("focus",UiKit.style(Color.TRANSPARENT,UiKit.GOLD2,3,2,0,0))
 	btn_left.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn_left.add_theme_font_size_override("font_size", 24)
 	btn_left.add_theme_stylebox_override("normal", UiKit.style(Color(0.06, 0.05, 0.04, 0.78), UiKit.BORDER2, 8))
@@ -301,15 +378,19 @@ func _build_hud() -> void:
 	btn_left.add_theme_stylebox_override("pressed", UiKit.style(Color(0.04, 0.03, 0.02, 0.95), UiKit.GOLD2, 8))
 	UiKit._attach_button_juice(btn_left)
 	btn_left.pressed.connect(func():
-		_target_scroll_x = clampf(_target_scroll_x - 520.0, 0.0, MAX_SCROLL_X)
+		_target_scroll_x = clampf(_target_scroll_x - 520.0, 0.0, scroll_limit())
 	)
 	_hud_layer.add_child(btn_left)
 
 	var btn_right := Button.new()
+	_pan_right = btn_right
+	btn_right.name = "PanRight"
 	btn_right.text = "›"
 	btn_right.custom_minimum_size = Vector2(38, 68)
 	btn_right.position = Vector2(VIEWPORT_WIDTH - 48, (VIEWPORT_HEIGHT - 68) * 0.5)
-	btn_right.focus_mode = FOCUS_NONE
+	btn_right.focus_mode = FOCUS_ALL
+	btn_right.accessibility_name="마을 동쪽으로 이동"
+	btn_right.add_theme_stylebox_override("focus",UiKit.style(Color.TRANSPARENT,UiKit.GOLD2,3,2,0,0))
 	btn_right.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn_right.add_theme_font_size_override("font_size", 24)
 	btn_right.add_theme_stylebox_override("normal", UiKit.style(Color(0.06, 0.05, 0.04, 0.78), UiKit.BORDER2, 8))
@@ -317,12 +398,13 @@ func _build_hud() -> void:
 	btn_right.add_theme_stylebox_override("pressed", UiKit.style(Color(0.04, 0.03, 0.02, 0.95), UiKit.GOLD2, 8))
 	UiKit._attach_button_juice(btn_right)
 	btn_right.pressed.connect(func():
-		_target_scroll_x = clampf(_target_scroll_x + 520.0, 0.0, MAX_SCROLL_X)
+		_target_scroll_x = clampf(_target_scroll_x + 520.0, 0.0, scroll_limit())
 	)
 	_hud_layer.add_child(btn_right)
 
 	# 4. 하단 네비게이션 스크롤바 및 시그니처 원정 출진(EMBARK) 컴팩트 바 (하단 바닥 테두리 비잘림 여백 확보)
 	var btm_container := VBoxContainer.new()
+	_street_footer = btm_container
 	btm_container.position = Vector2((VIEWPORT_WIDTH - _scroll_track_width) * 0.5, VIEWPORT_HEIGHT - 84)
 	btm_container.custom_minimum_size = Vector2(_scroll_track_width, 68)
 	btm_container.add_theme_constant_override("separation", 4)
@@ -335,9 +417,12 @@ func _build_hud() -> void:
 	btm_container.add_child(embark_h)
 
 	var btn_embark := Button.new()
+	btn_embark.name="EmbarkButton"
+	btn_embark.accessibility_name="어둠의 균열 원정 준비"
 	btn_embark.text = "⚔️  E M B A R K  ·  어둠의 균열 원정 출진  ⚔️"
 	btn_embark.custom_minimum_size = Vector2(360, 30)
-	btn_embark.focus_mode = FOCUS_NONE
+	btn_embark.focus_mode = FOCUS_ALL
+	btn_embark.add_theme_stylebox_override("focus",UiKit.style(Color.TRANSPARENT,UiKit.GOLD2,3,2,0,0))
 	btn_embark.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn_embark.add_theme_font_size_override("font_size", 14)
 	btn_embark.add_theme_color_override("font_color", Color("fff0e8"))
@@ -357,6 +442,7 @@ func _build_hud() -> void:
 	UiKit._attach_button_juice(btn_embark)
 
 	btn_embark.pressed.connect(func():
+		keyboard.remember(btn_embark,"dungeon_gate")
 		village.zoom_to(BuildingDb.DEFS[BuildingDb.DEFS.size() - 1])
 	)
 	embark_h.add_child(btn_embark)
@@ -371,6 +457,7 @@ func _build_hud() -> void:
 
 	# 하단 네비게이션 미니 트랙 스크롤바
 	var scroll_root := Control.new()
+	_street_track_host=scroll_root
 	scroll_root.custom_minimum_size = Vector2(_scroll_track_width, _scroll_track_height)
 	btm_container.add_child(scroll_root)
 
@@ -650,7 +737,7 @@ func _maybe_show_homeless_warning() -> void:
 	_show_homeless_warning_modal(excess)
 
 
-## [경고: 노숙 인원 발생] 모달을 띄워 '인원 재편성'(영웅숙소) 또는 '계속 진행'(노숙 디버프 부여)을 선택하게 한다.
+## [경고: 노숙 인원 발생] 모달을 띄워 '인원 재편성'(용병숙소) 또는 '계속 진행'(노숙 디버프 부여)을 선택하게 한다.
 func _show_homeless_warning_modal(excess: int) -> void:
 	_close_homeless_modal()
 	var host: Node = _modal_layer if _modal_layer != null else _hud_layer
@@ -682,8 +769,8 @@ func _show_homeless_warning_modal(excess: int) -> void:
 	v.add_child(UiKit.divider())
 
 	var cap: int = GameState.max_roster_capacity()
-	var body_txt := "현재 영지 용병(%d명)이 영웅숙소 최대 수용 인원(%d명)을 %d명 초과했습니다.\n\n" % [GameState.alive_roster_count(), cap, excess]
-	body_txt += "• [인원 재편성]: 영웅숙소를 열어 용병을 해고하거나 로스터를 정리합니다.\n"
+	var body_txt := "현재 영지 용병(%d명)이 용병숙소 최대 수용 인원(%d명)을 %d명 초과했습니다.\n\n" % [GameState.alive_roster_count(), cap, excess]
+	body_txt += "• [인원 재편성]: 용병숙소를 열어 용병을 해고하거나 로스터를 정리합니다.\n"
 	body_txt += "• [계속 진행]: 초과 인원 %d명만큼 무작위 용병에게 노숙 디버프가 부여됩니다.\n" % excess
 	body_txt += "  - 오한: 방어력(PROT) -10% 및 상태이상 저항 약화\n"
 	body_txt += "  - 수면 부족: 명중(ACC) -10 및 회피(DODGE) -10"
@@ -732,7 +819,7 @@ func _close_homeless_modal() -> void:
 	_homeless_overlay = null
 
 
-## 영웅숙소 팝업의 [용병 해고] 탭을 직접 연다.
+## 용병숙소 팝업의 [용병 해고] 탭을 직접 연다.
 func _open_lodge_dismiss_tab() -> void:
 	var lodge_def := BuildingDb.by_type("lodge")
 	if lodge_def.is_empty():
@@ -805,16 +892,17 @@ func _maybe_show_unseen_succession_banner() -> void:
 
 ## 추모(촛불·은빛 플래시 + 종소리 Chime) 또는 착취(암적색 비네트 펄스 + 심장 박동 SFX) 연출을 재생한다.
 func play_soul_feedback(is_exploit: bool) -> void:
-	var host: Node = _modal_layer if _modal_layer != null else _hud_layer
-	var flash := ColorRect.new()
-	flash.set_anchors_preset(PRESET_FULL_RECT)
-	flash.mouse_filter = MOUSE_FILTER_IGNORE
-	flash.color = Color(0.55, 0.05, 0.08, 0.36) if is_exploit else Color(0.95, 0.85, 0.55, 0.22)
-	host.add_child(flash)
-	var dur: float = 0.4 if is_exploit else 0.5
-	var tw := create_tween()
-	tw.tween_property(flash, "color:a", 0.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
-	tw.tween_callback(flash.queue_free)
+	if not UiKit.still_motion:
+		var host: Node = _modal_layer if _modal_layer != null else _hud_layer
+		var flash := ColorRect.new()
+		flash.set_anchors_preset(PRESET_FULL_RECT)
+		flash.mouse_filter = MOUSE_FILTER_IGNORE
+		flash.color = Color(0.55, 0.05, 0.08, 0.36) if is_exploit else Color(0.95, 0.85, 0.55, 0.22)
+		host.add_child(flash)
+		var dur: float = 0.4 if is_exploit else 0.5
+		var tw := create_tween()
+		tw.tween_property(flash, "color:a", 0.0, dur).set_trans(Tween.TRANS_QUAD).set_ease(Tween.EASE_OUT)
+		tw.tween_callback(flash.queue_free)
 
 	if is_instance_valid(_sfx_player):
 		_sfx_player.stream = _generate_procedural_sfx(is_exploit)
@@ -856,19 +944,22 @@ static func _generate_procedural_sfx(is_exploit: bool) -> AudioStreamWAV:
 	return wav
 
 
-## 다키스트 던전 1 스타일의 우측 접이식 영웅 로스터 패널 (초상화, 레벨 뱃지, 10칸 스트레스 핍, 장비 수치)
+## 다키스트 던전 1 스타일의 우측 접이식 용병 로스터 패널 (초상화, 레벨 뱃지, 10칸 스트레스 핍, 장비 수치)
 func _rebuild_roster_dock() -> void:
 	if is_instance_valid(_roster_dock_panel):
 		_roster_dock_panel.queue_free()
 	var dock_w: float = 264.0 if _roster_dock_expanded else 44.0
 	var dock_panel := PanelContainer.new()
 	# 2행 상태 스트립(y=48..76)과 겹치지 않도록 y=82에서 시작하고, Lv. 텍스트가 잘리지 않게 폭 264px 확보.
-	dock_panel.position = Vector2(VIEWPORT_WIDTH - dock_w - 8, 82)
+	dock_panel.name = "RosterDock"
+	dock_panel.position = Vector2(VIEWPORT_WIDTH - dock_w - 64, 82)
 	dock_panel.size = Vector2(dock_w, 420)
 	dock_panel.custom_minimum_size = Vector2(dock_w, 420)
 	dock_panel.add_theme_stylebox_override("panel", UiKit.style(Color("0c0a08ee"), UiKit.BORDER2, 8, 2, 6, 6))
 	_hud_layer.add_child(dock_panel)
 	_roster_dock_panel = dock_panel
+	dock_panel.resized.connect(_fit_nav_and_roster)
+	_fit_nav_and_roster.call_deferred()
 	_hud_layer.move_child(dock_panel, 3)
 
 	var dv := VBoxContainer.new()
@@ -880,23 +971,30 @@ func _rebuild_roster_dock() -> void:
 	dv.add_child(dh)
 
 	var btn_toggle := Button.new()
+	btn_toggle.name="RosterToggle"
+	btn_toggle.accessibility_name="용병 명단 접기" if _roster_dock_expanded else "용병 명단 펼치기"
 	btn_toggle.text = "▶" if not _roster_dock_expanded else "◀"
 	btn_toggle.custom_minimum_size = Vector2(32, 26)
-	btn_toggle.focus_mode = FOCUS_NONE
+	btn_toggle.focus_mode = FOCUS_ALL
+	btn_toggle.add_theme_stylebox_override("focus",UiKit.style(Color.TRANSPARENT,UiKit.GOLD2,3,2,0,0))
 	btn_toggle.mouse_default_cursor_shape = Control.CURSOR_POINTING_HAND
 	btn_toggle.add_theme_stylebox_override("normal", UiKit.style(UiKit.BG3, UiKit.BORDER, 4))
 	btn_toggle.add_theme_stylebox_override("hover", UiKit.style(UiKit.BG2, UiKit.GOLD, 4))
 	btn_toggle.add_theme_stylebox_override("pressed", UiKit.style(UiKit.BG, UiKit.GOLD2, 4))
 	UiKit._attach_button_juice(btn_toggle)
 	btn_toggle.pressed.connect(func():
+		var restore_focus:=btn_toggle.has_focus()
 		_roster_dock_expanded = not _roster_dock_expanded
 		_rebuild_roster_dock()
+		if restore_focus:
+			var replacement=_roster_dock_panel.find_child("RosterToggle",true,false)
+			if is_instance_valid(replacement):replacement.grab_focus.call_deferred()
 	)
 	dh.add_child(btn_toggle)
 
 	if _roster_dock_expanded:
 		var alive_list: Array[Mercenary] = GameState.alive_mercs()
-		var dock_title := UiKit.label("영웅 로스터 (%d/%d명)" % [alive_list.size(), GameState.max_roster_capacity()], 12, UiKit.RED if GameState.homeless_excess_count() > 0 else UiKit.GOLD2)
+		var dock_title := UiKit.label("용병 로스터 (%d/%d명)" % [alive_list.size(), GameState.max_roster_capacity()], 12, UiKit.RED if GameState.homeless_excess_count() > 0 else UiKit.GOLD2)
 		dock_title.size_flags_horizontal = SIZE_EXPAND_FILL
 		dh.add_child(dock_title)
 
@@ -940,8 +1038,8 @@ func _handle_scrollbar_motion(global_mouse_x: float) -> void:
 	var thumb_w: float = _scroll_thumb.size.x
 	var max_tx: float = _scroll_track_width - thumb_w
 	var clamped_x := clampf(global_mouse_x - track_gx - thumb_w * 0.5, 0.0, max_tx)
-	var ratio := clamped_x / max_tx
-	_target_scroll_x = ratio * MAX_SCROLL_X
+	var ratio := clamped_x / maxf(1.0,max_tx)
+	_target_scroll_x = ratio * scroll_limit()
 	_current_scroll_x = _target_scroll_x
 	_update_scroll_position()
 
@@ -979,7 +1077,7 @@ func _on_relics_changed() -> void:
 	_schedule_village_rebuild()
 
 
-## 로스터/파티 변동: 우측 영웅 로스터 덱과 마을 건물 배지만 갱신한다(상단바는 그대로).
+## 로스터/파티 변동: 우측 용병 로스터 덱과 마을 건물 배지만 갱신한다(상단바는 그대로).
 func _on_roster_or_party_changed() -> void:
 	_rebuild_roster_dock()
 	_rebuild_status_strip()
@@ -1006,6 +1104,7 @@ func get_popup(def: Dictionary) -> BaseBuildingPopup:
 ## 줌인 완료 후 해당 건물의 대형 기능 팝업(1220 x 660)을 연다.
 func open_building_popup(def: Dictionary) -> void:
 	get_popup(def).open()
+	if keyboard!=null:keyboard.complete_open()
 
 
 ## 기존 호출부 호환용 진입점 — open_building_popup 과 동일.
@@ -1029,3 +1128,31 @@ func _on_game_over() -> void:
 	_close_homeless_modal()
 	_close_confirm_modal()
 	UiKit.transition_to_scene(self, GameState.SCENE_GAMEOVER)
+
+
+## Anchor both live hitboxes to the logical viewport, including ultrawide and collapsed-roster layouts.
+func _fit_nav_and_roster() -> void:
+	if not is_instance_valid(_pan_left) or not is_instance_valid(_pan_right) or not is_inside_tree():
+		return
+	var viewport_size := get_viewport_rect().size
+	if is_instance_valid(_street_footer) and is_instance_valid(_scroll_thumb):
+		_scroll_track_width=clampf(viewport_size.x-32.0,200.0,880.0)
+		_street_footer.position=Vector2((viewport_size.x-_scroll_track_width)*.5,maxf(0,viewport_size.y-84.0))
+		_street_track_host.custom_minimum_size.x=_scroll_track_width
+		_street_footer.custom_minimum_size.x=_scroll_track_width
+		_street_footer.size.x=_scroll_track_width
+		_scroll_track.size.x=_scroll_track_width
+		_scroll_thumb.size.x=_scroll_track_width*clampf(viewport_size.x/WORLD_WIDTH,0.0,1.0)
+		_target_scroll_x=clampf(_target_scroll_x,0.0,scroll_limit())
+		_current_scroll_x=clampf(_current_scroll_x,0.0,scroll_limit())
+		_update_scroll_position()
+	var y := maxf(0.0, (viewport_size.y - _pan_right.size.y) * 0.5)
+	_pan_left.position = Vector2(10, y)
+	_pan_right.position = Vector2(maxf(10.0, viewport_size.x - 10.0 - _pan_right.size.x), y)
+	if is_instance_valid(_roster_dock_panel):
+		_roster_dock_panel.position.x = maxf(8.0, _pan_right.position.x - 12.0 - _roster_dock_panel.size.x)
+
+func _refresh_keyboard_focus_after_resize() -> void:
+	if keyboard==null or _is_zooming or keyboard.focus_scope()!=null:return
+	var owner:=get_viewport().gui_get_focus_owner()
+	if is_instance_valid(owner) and owner.has_meta("facility_id"):keyboard.reveal(owner)
